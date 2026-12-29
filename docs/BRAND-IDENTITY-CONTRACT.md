@@ -99,6 +99,11 @@ Every tool speaks the same navigation grammar:
 - Funding: Ko-Fi link only. Web Studio free; Tauri convenience may carry
   a donation nudge. Nobody's library is held hostage.
 
+- Guest keys follow `docs/GUEST-KEY-SPEC.md`: API-key lifecycle, secret
+  shown once, hash-only storage, courier-enforced expiry/revocation.
+  Suite principle: **trust the creator's intentions, never assume their
+  technical expertise** — safe defaults over documentation.
+
 ## 8. Conformance
 
 - New tool or facelift: implement tokens §3, type §4, grammar §5, icons §6
@@ -110,5 +115,6 @@ Every tool speaks the same navigation grammar:
 
 ## Amendment log
 
+- 2026-12-29: guest-key credential lifecycle + operator principle (§7).
 - 2026-12-29 v1: initial contract from Forge Mission Control, Gallery
   Face Lift shell, Composer tabs/Jukebox-as-Vault, Writer token unification.
