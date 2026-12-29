@@ -106,4 +106,13 @@ document.getElementById("story-add").onclick=()=>{
  try{const saved=JSON.parse(localStorage.getItem("anansi-dashboard-stories")||"[]");
  saved.push(stub);localStorage.setItem("anansi-dashboard-stories",JSON.stringify(saved));}catch(e){}
  document.getElementById("story-status").textContent="✓ Stub added to idea pool.";};
-</script><footer style="text-align:center;padding:18px;color:#b9b0cc">Bug reports &amp; feedback: <a href="mailto:anansicreationstudio@gmail.com" style="color:#e8a33d">anansicreationstudio@gmail.com</a> · <a href="https://ko-fi.com/" style="color:#7fd1c0">Ko-Fi</a></footer></body></html>
+</script><footer style="text-align:center;padding:18px;color:#b9b0cc">Bug reports &amp; feedback: <a href="mailto:anansicreationstudio@gmail.com" style="color:#e8a33d">anansicreationstudio@gmail.com</a> · <a href="https://ko-fi.com/" style="color:#7fd1c0">Ko-Fi</a></footer><section style="max-width:720px;margin:18px auto;padding:16px;border:1px solid #3d3552;border-radius:14px;background:#221d30">
+<h2>🤖 LLM settings (shared, local only)</h2>
+<p>One place for every Studio tool. Stored in this browser only, never exported.</p>
+<label>Endpoint <input id="llmEndpoint" autocomplete="off" style="width:100%" placeholder="http://localhost:11434/v1/chat/completions"></label>
+<label>Model <input id="llmModel" autocomplete="off" style="width:100%" placeholder="qwen3"></label>
+<label>API key <input id="llmKey" autocomplete="new-password" data-lpignore="true" style="width:100%"></label>
+<p><button id="llmSave">💾 Save LLM settings</button> <span id="llmStatus"></span></p></section>
+<script>(function(){var c={};try{c=JSON.parse(localStorage.getItem("anansi-llm-settings")||"{}")}catch(e){}
+llmEndpoint.value=c.endpoint||"";llmModel.value=c.model||"";llmKey.value=c.apiKey||"";
+llmSave.onclick=function(){localStorage.setItem("anansi-llm-settings",JSON.stringify({endpoint:llmEndpoint.value.trim(),model:llmModel.value.trim(),apiKey:llmKey.value.trim()}));llmStatus.textContent="✓ saved locally";};})();</script></body></html>
