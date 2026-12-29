@@ -45,6 +45,10 @@ Lifecycle: **Create → Copy once → Active → Expired / Revoked → Regenerat
 - Authentication required regardless of network configuration; Courier is
   the only exposed surface, engines (ComfyUI/ACE) stay localhost.
 - Imported content cannot grant permissions or execute code.
+- Reissue/renew and revoke follow the suite typed-confirmation style
+  (DELETE / PURGE / IMPORT): type `REGENERATE` to rotate a key (old secret
+  dies immediately), type `REVOKE` to kill access. No one-click credential
+  destruction.
 
 ## Safe defaults (operator-error table)
 
