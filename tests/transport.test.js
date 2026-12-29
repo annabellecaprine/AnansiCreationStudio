@@ -1,0 +1,12 @@
+const assert=require("assert");const t=require("../transport/courier.js");
+const store={};const {record,secret}=t.createGuest(store,{username:"puppy",scopes:["song.generate"]});
+assert.ok(secret.startsWith("anansi_"));assert.ok(!JSON.stringify(record).includes(secret));
+assert.ok(!JSON.stringify(store).includes(secret),"secret never stored readable");
+assert.equal(t.authenticate(store,secret,"song.generate").ok,true);
+assert.equal(t.authenticate(store,secret,"image.generate").error,"scope-denied");
+const r2=t.regenerate(store,"puppy");
+assert.equal(t.authenticate(store,secret,"song.generate").ok,false,"old secret dies");
+assert.equal(t.authenticate(store,r2.secret,"song.generate").ok,true);
+assert.equal(r2.record.scopes[0],"song.generate","permissions survive rotation");
+t.revoke(store,"puppy");assert.equal(t.authenticate(store,r2.secret,"song.generate").error,"revoked");
+console.log("transport guest-key tests ok");
