@@ -1,0 +1,108 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anansi Creation Studio — Dashboard</title>
+<style>
+:root{--bg:#17131f;--panel:#241d33;--ink:#f4eefc;--muted:#b9aacd;--gold:#e8b64c;--violet:#8b6fd8;--ok:#62c370}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+header{padding:2rem 1.25rem 1rem;text-align:center}
+.logo{font-size:clamp(2.6rem,8vw,5.5rem);font-weight:900;letter-spacing:.04em;line-height:.95}
+.logo span{color:var(--gold)}.tag{color:var(--muted);letter-spacing:.28em;text-transform:uppercase}
+nav{display:flex;gap:.5rem;justify-content:center;flex-wrap:wrap;padding:1rem}
+button{background:var(--panel);color:var(--ink);border:1px solid var(--violet);border-radius:999px;padding:.55rem 1rem;cursor:pointer}
+button[aria-selected=true]{background:var(--gold);color:#211806;font-weight:700}
+main{max-width:1180px;margin:auto;padding:0 1rem 3rem}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem}
+.card{background:var(--panel);border:1px solid #3a2f52;border-radius:16px;padding:1rem}
+.card h3{margin:.1rem 0}.muted{color:var(--muted)}.big{font-size:2rem;font-weight:800}
+.badge{display:inline-block;border:1px solid var(--gold);border-radius:999px;padding:.05rem .5rem;font-size:.82rem}
+input{width:100%;padding:.6rem;border-radius:10px;border:1px solid var(--violet);background:#120e1a;color:var(--ink)}
+[hidden]{display:none!important}footer{text-align:center;color:var(--muted);padding:2rem}
+</style></head><body>
+<header><div class="logo">🕷️ ANANSI<br><span>CREATION STUDIO</span></div>
+<p class="tag">Write · Build · Illustrate · Compose</p>
+<p class="muted">One creative ecosystem. Specialized tools. Dashboard frame — simulated standup data.</p></header>
+<nav role="tablist" aria-label="Dashboard">
+<button role="tab" aria-selected="true" data-tab="stories">💡 Stories</button>
+<button role="tab" aria-selected="false" data-tab="projects">🧩 Projects / Assembly</button>
+<button role="tab" aria-selected="false" data-tab="launchpad">🚀 Launchpad</button>
+<button role="tab" aria-selected="false" data-tab="metrics">📊 Metrics</button>
+</nav><main>
+<section data-panel="stories"><h2>💡 Stories — idea pool, no guilt</h2>
+<p class="muted">Post-it stubs and ingredient needs. Nothing here nags; ideas can sit indefinitely.</p>
+<div class="grid" id="story-grid"></div>
+<div class="card"><h3>Add a story stub</h3><input id="story-title" placeholder="Premise in one line…">
+<p><button id="story-add">＋ Add stub</button></p><p class="muted" id="story-status" role="status"></p></div>
+<h2>🛠️ Feeling creative? Build sheet</h2><div class="grid" id="build-grid"></div></section>
+
+<section data-panel="projects" hidden><h2>🧩 Projects / Assembly</h2>
+<p class="muted">Committed production. References + choices + certification + receipts — never component bodies.</p>
+<div class="grid" id="project-grid"></div></section>
+
+<section data-panel="launchpad" hidden><h2>🚀 Launchpad</h2>
+<p class="muted">Launch and scheduling. Optional timers/thresholds stay off unless you turn them on.</p>
+<div class="grid" id="launch-grid"></div>
+<label class="card"><input type="checkbox" id="optional-tools" style="width:auto"> Show optional tools (audit timer, bot-pool threshold, work timer, Last Audit)</label>
+<div class="grid" id="optional-grid" hidden></div></section>
+
+<section data-panel="metrics" hidden><h2>📊 Metrics — federation standup</h2>
+<p class="muted">Short version plus links. Read-only; each tool keeps its domain.</p>
+<div class="grid" id="metric-grid"></div></section>
+</main><footer>Dashboard owns references, choices, receipts, and Stories post-its. Forge personality · Gallery art · Composer songs · Writer prose · Workbench evidence.</footer>
+<script>
+const DATA={
+ stories:[
+  {title:"Flintstones / Jetsons fantheory",needs:"Ensemble · Scenario stub",flag:"💡 idea pool"},
+  {title:"Coven of Three — roommate sequel",needs:"Bio art shopping list",flag:"🎨 art wanted"},
+  {title:"Call-to-Action image set",needs:"Gallery batch · Bio placement",flag:"🚀 launch prep"}],
+ build:[
+  {title:"OC polish pass",source:"👤 flagged by you",detail:"Art + prompt descriptions"},
+  {title:"Batfamily relationship boxes",source:"🤖 suggested from ensembles",detail:"Dense cluster, missing one-way opinions"},
+  {title:"Composer ACE selection",source:"👤 flagged by you",detail:"Full tool availability before Transport"}],
+ projects:[
+  {title:"Operation: Daedalus",state:"🧪 longer testing",receipt:"6 openings · SSR bios · Gold Key pending"},
+  {title:"Coven of Three",state:"✅ assembled",receipt:"Bio + 6 gallery images + phone"},
+  {title:"Avengers: Secret Wars",state:"🎄 released",receipt:"Deadpool Santa"}],
+ launch:[
+  {title:"Next bot slot",state:"○ unscheduled",detail:"Launchpad decides with you"},
+  {title:"Call-to-Action folder",state:"🎨 generating",detail:"Match promo voice to cast/tone"}],
+ optional:[
+  {title:"⏱ Audit timer",detail:"Off by default"},
+  {title:"📉 Bot-pool threshold",detail:"Off by default"},
+  {title:"⏳ Work timer",detail:"Commit or limit — your call"},
+  {title:"🗓 Last Audit",detail:"Hidden by default"}],
+ metrics:[
+  {tool:"⚒ Forge",count:"388 characters",top:"Top: Batfamily · X-Men · Avengers"},
+  {tool:"🖼 Gallery",count:"353 characters · 722+ assets",top:"All Wakanda present"},
+  {tool:"🎵 Composer",count:"Songs: briefs in progress",top:"ACE-Step local, 22s / 2-min song"},
+  {tool:"✍ Writer",count:"Stories frozen, full member",top:"Half from bot ideas too big for bots"},
+  {tool:"🧪 Workbench",count:"Evidence, not verdicts",top:"Massive voice testing next"},
+  {tool:"👥 Ensembles",count:"6 ensembles",top:"Relationship graph = casting tool"}]};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const card=x=>`<article class="card"><h3>${esc(x.title||x.tool)}</h3>
+${x.count?`<div class="big">${esc(x.count)}</div>`:""}
+<p>${esc(x.needs||x.detail||x.receipt||x.top||"")}</p>
+${x.flag?`<span class="badge">${esc(x.flag)}</span>`:""}
+${x.state?`<span class="badge">${esc(x.state)}</span>`:""}
+${x.source?`<p class="muted">${esc(x.source)}</p>`:""}</article>`;
+let stories=DATA.stories.slice();
+try{stories=stories.concat(JSON.parse(localStorage.getItem("anansi-dashboard-stories")||"[]"))}catch(e){}
+function renderStories(){document.getElementById("story-grid").innerHTML=stories.map(card).join("")}
+renderStories();
+document.getElementById("build-grid").innerHTML=DATA.build.map(card).join("");
+document.getElementById("project-grid").innerHTML=DATA.projects.map(card).join("");
+document.getElementById("launch-grid").innerHTML=DATA.launch.map(card).join("");
+document.getElementById("optional-grid").innerHTML=DATA.optional.map(card).join("");
+document.getElementById("metric-grid").innerHTML=DATA.metrics.map(card).join("");
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{
+ document.querySelectorAll("[data-tab]").forEach(x=>x.setAttribute("aria-selected",x===b));
+ document.querySelectorAll("[data-panel]").forEach(p=>p.hidden=p.dataset.panel!==b.dataset.tab);});
+document.getElementById("optional-tools").onchange=e=>{
+ document.getElementById("optional-grid").hidden=!e.target.checked;};
+document.getElementById("story-add").onclick=()=>{
+ const input=document.getElementById("story-title"),title=input.value.trim();
+ if(!title)return;
+ const stub={title,needs:"Stub — ingredients TBD",flag:"💡 idea pool"};
+ stories.push(stub);renderStories();input.value="";
+ try{const saved=JSON.parse(localStorage.getItem("anansi-dashboard-stories")||"[]");
+ saved.push(stub);localStorage.setItem("anansi-dashboard-stories",JSON.stringify(saved));}catch(e){}
+ document.getElementById("story-status").textContent="✓ Stub added to idea pool.";};
+</script></body></html>
