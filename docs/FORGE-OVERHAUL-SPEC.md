@@ -89,8 +89,10 @@ canonical identity. Dashboard standup on that base bakes in the mess.
 - **Registry records carry explicit `type`** (character/scenario/bio/…):
   same name across types is normal (Scenario + Initial Message + Bio),
   never a duplicate. Learned Dec 29 from Iron Man: Howl at the Moon.
-- **Identity ID = slug** from name, collision suffix. Assume people will
-  use it; human-readable in receipts/logs.
+- **Identity ID = slug + UUID.** Slug for humans (readable in receipts/
+  logs, assume people will use it), UUID for internal identity —
+  renames/variants never break links. Exact-name duplicates share a slug
+  until reviewed; UUIDs stay distinct, no auto-merge.
 - **Relationship activation default = archive.** Great future feature;
   relationships exist, activation flips on deliberately.
 - **No auto-merge ever.** Additive links first; duplicates stay until
