@@ -273,7 +273,8 @@ if(bk)bk.onclick=()=>{const data={exportedAt:new Date().toISOString(),documentRo
  if(location.hostname==='annabellecaprine.github.io'){
    splash.querySelectorAll('a[data-pages-path]').forEach(a=>a.href=a.dataset.pagesPath);
  }
- showScreen('splash',false);
+ const requestedScreen=typeof URLSearchParams!=='undefined'?new URLSearchParams(location.search||'').get('screen'):null;
+ showScreen(screens.has(requestedScreen)?requestedScreen:'splash',false);
  // One skippable logo intro per page load, never repeated by Back to Dashboard.
  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
    const overlay=document.createElement('button');
