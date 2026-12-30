@@ -83,7 +83,9 @@ canonical identity. Dashboard standup on that base bakes in the mess.
 - **Representation naming is open text** — not everyone is a comic book
   nerd; no fixed taxonomy imposed.
 - **Profile picture = Gallery profile.** Doubles as at-a-glance signal:
-  no picture means no Gallery profile yet.
+  no picture means no Gallery profile yet. Blank profile image = the
+  blank spiderweb Forge already uses on character cards with no cover —
+  theme-consistent "no Gallery profile" marker.
 - Relationship activation defaults: think over, see what makes sense —
   not decided yet.
 
