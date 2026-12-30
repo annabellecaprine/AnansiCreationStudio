@@ -113,7 +113,7 @@ async function registryCounts(){
     if(!dbs.some(d=>d.name==="anansi-forge"))return;
     const db=await new Promise((res,rej)=>{const r=indexedDB.open("anansi-forge");r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
     const getAll=store=>db.objectStoreNames.contains(store)?new Promise((res,rej)=>{const q=db.transaction(store,"readonly").objectStore(store).getAll();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>rej(q.error);}):Promise.resolve([]);
-    const [ids,comps]=await Promise.all([getAll("identities"),getAll("components")]);
+    const [ids,comps]=await Promise.all([getAll("identities"),getAll("vault_components")]);
     db.close();
     const byCat={};comps.forEach(c=>{byCat[c.category]=(byCat[c.category]||0)+1;});
     const grid=document.getElementById("metric-grid");
