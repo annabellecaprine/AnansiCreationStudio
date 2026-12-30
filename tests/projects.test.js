@@ -36,7 +36,10 @@ assert.equal(Data.counts(built).withReceipts, 1);
 const ui = fs.readFileSync('projects/projects.js', 'utf8');
 assert.match(ui, /readStore\('projects'\)/);
 assert.match(ui, /readStore\('project_receipts'\)/);
-assert.doesNotMatch(ui, /readwrite|store\.put|store\.delete/);
+assert.match(ui, /mutateStores\(\['projects', 'tracker_records'\]/);
+assert.match(ui, /data-dp-mark-applied/);
+assert.match(ui, /data-dp-save-after-action/);
+assert.match(ui, /frozenOrder/);
 assert.match(ui, /lorebook\.entries/);
 assert.match(ui, /lorebook\.janitorNote/);
 const html = fs.readFileSync('index.html', 'utf8');
@@ -44,3 +47,14 @@ assert.match(html, /id="dashboard-projects"/);
 assert.match(html, /projects\/projects-data\.js|projects-data\.js/);
 assert.equal(html, fs.readFileSync('dashboard/index.html', 'utf8'));
 console.log('projects.test.js: all assertions passed');
+
+const patched = Data.patchRecord(
+  { id: 'p1', createdAt: '2026-01-01', futureField: { keep: true }, name: 'Old' },
+  { name: 'New', originStoryId: null },
+  '2026-12-30T18:00:00Z'
+);
+assert.equal(patched.futureField.keep, true);
+assert.equal(patched.createdAt, '2026-01-01');
+assert.equal(patched.originStoryId, null);
+assert.equal(Data.hasFinding(Data.normalizeAfterAction({ traction: { friction: 'traction' } })), true);
+assert.equal(Data.hasFinding(Data.normalizeAfterAction({})), false);

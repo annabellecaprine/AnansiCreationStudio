@@ -38,3 +38,8 @@
 .dp-empty { color:var(--muted); font-size:.88rem; }
 .dp-note { white-space:pre-wrap; background:#241d33; border:1px solid var(--dp-line); border-radius:12px; padding:.85rem; }
 .dp-forge { border-color:#a78bfa; color:#d8ccff; text-decoration:none; display:inline-block; border:1px solid #a78bfa; border-radius:999px; padding:.45rem .8rem; }
+
+.dp-notice { position:fixed; right:1rem; bottom:1rem; z-index:45; max-width:min(420px,calc(100vw - 2rem)); border:1px solid #3f7d4b; background:#17251b; border-radius:12px; padding:.75rem .9rem; box-shadow:0 16px 48px rgba(0,0,0,.45); }
+.dp-group label { display:grid; gap:.3rem; margin:.55rem 0; font-weight:700; }
+.dp-group input, .dp-group select, .dp-group textarea { background:#17131f; color:var(--ink); border:1px solid var(--violet); border-radius:10px; padding:.55rem .7rem; font:inherit; font-weight:400; }
+.dp-group input[type="checkbox"] { width:auto; }

@@ -1,7 +1,7 @@
 /**
  * Dashboard Projects data rules.
  *
- * Read-only production ledger over Forge Projects. A Project is the live
+ * Production ledger over Forge Projects. A Project is the live
  * assembled recipe; a Bot exists once a Character Card snapshot is frozen.
  * Phase is derived from linked Release visibility + Bot receipt, never
  * stored as a second status that can drift.
@@ -143,5 +143,47 @@
     return result;
   }
 
-  return { PHASES, latestReceipt, derivePhase, buildProjects, filterProjects, counts };
+
+  function patchRecord(existing, patch, now = new Date().toISOString()) {
+    const updated = { ...existing };
+    for (const [key, value] of Object.entries(patch || {})) {
+      if (value !== undefined) updated[key] = value;
+    }
+    updated.id = existing.id;
+    if (existing.createdAt) updated.createdAt = existing.createdAt;
+    updated.modifiedAt = now;
+    updated.savedAt = now;
+    return updated;
+  }
+
+  function normalizeAfterAction(input = {}) {
+    const clean = value => String(value || '').trim();
+    const traction = {};
+    const allowed = {
+      friction: ['wheelspin', 'traction', 'stalling'],
+      momentum: ['stalls', 'builds', 'runs-away'],
+      cast: ['distinct', 'blending', 'one-voice-dominates'],
+      lorebook: ['missed', 'clean', 'over-firing'],
+      agency: ['respected', 'crowded', 'dictated']
+    };
+    for (const [key, values] of Object.entries(allowed)) {
+      if (values.includes(input.traction?.[key])) traction[key] = input.traction[key];
+    }
+    return {
+      environment: clean(input.environment) || 'Forge playtest',
+      model: clean(input.model),
+      workedWell: clean(input.workedWell),
+      couldBeBetter: clean(input.couldBeBetter),
+      performance: clean(input.performance),
+      nextChange: clean(input.nextChange),
+      traction
+    };
+  }
+
+  function hasFinding(note) {
+    return !!(note.workedWell || note.couldBeBetter || note.performance ||
+      note.nextChange || Object.keys(note.traction || {}).length);
+  }
+
+  return { PHASES, latestReceipt, derivePhase, buildProjects, filterProjects, counts, patchRecord, normalizeAfterAction, hasFinding };
 });
