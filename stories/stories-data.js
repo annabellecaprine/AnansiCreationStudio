@@ -1,10 +1,10 @@
 /**
  * Dashboard Stories data rules.
  *
- * Read-only mirror of the Forge tracker-record rules that Stories needs:
- * story pipeline/readiness, ready-to-spawn criteria, and ticket-stub
- * receipts. Keep this file pure so Forge and Dashboard behavior can be
- * compared in tests instead of drifting silently.
+ * Mirror of the Forge tracker-record rules that Stories needs:
+ * story pipeline/readiness, ready-to-spawn criteria, ticket-stub
+ * receipts, and write preparation. Keep this file pure so Forge and
+ * Dashboard behavior can be compared in tests instead of drifting.
  */
 (function (root) {
   const STORY_PIPELINE = [
@@ -196,11 +196,153 @@
     };
   }
 
+  const STUB_CATEGORIES = [
+    'character', 'companion', 'scenario', 'bio',
+    'initial_message', 'organization'
+  ];
+
+  function defaultPipeline(assetType) {
+    if (assetType === 'story') {
+      return Object.fromEntries(STORY_PIPELINE.map(step => [step, false]));
+    }
+    if (assetType === 'release') {
+      return {
+        staged: false, bio: false, scenario: false, initialMessage: false,
+        personalityLocked: false, thumbnail: false, banner: false,
+        tagsDone: false, initialTest: false, regressionTest: false,
+        finalPolish: false, ready: false, released: false, hotfixNeeded: false
+      };
+    }
+    return {
+      generated: false, goldenTemplate: false, test1: false, trimmed: false,
+      test2: false, complete: false, published: false
+    };
+  }
+
+  function parseList(value) {
+    if (Array.isArray(value)) return value.map(item => String(item).trim()).filter(Boolean);
+    return String(value || '').split(',').map(item => item.trim()).filter(Boolean);
+  }
+
+  function parseNames(value) {
+    return String(value || '').split(/[\n,]/).map(item => item.trim()).filter(Boolean);
+  }
+
+  /**
+   * Prepare a tracker record exactly as Forge's saveTrackerRecord does,
+   * while preserving unknown fields from the complete existing record.
+   * The caller supplies id/now so this stays deterministic in tests.
+   */
+  function prepareTrackerRecord(input, options = {}) {
+    const rec = { ...(input || {}) };
+    const assetType = rec.assetType || 'concept_stub';
+    const now = options.now || new Date().toISOString();
+    const id = rec.id || options.id;
+    if (!id) throw new Error('Tracker record id is required.');
+    const task = String(rec.task || rec.project || '').trim();
+    let status = rec.status;
+    if (assetType === 'story') status = STORY_STATUSES.includes(status) ? status : 'Active';
+    else if (assetType === 'release') status = status === 'Archived' ? 'Archived' : 'Active';
+    else status = status || 'Active';
+
+    return {
+      ...rec,
+      id,
+      assetType,
+      name: String(rec.name || 'Unnamed').trim(),
+      universe: rec.universe || '',
+      project: assetType === 'concept_stub' ? task : (rec.project || ''),
+      priority: rec.priority || null,
+      tags: Array.isArray(rec.tags) ? [...rec.tags] : parseList(rec.tags),
+      notes: rec.notes || '',
+      linkedVaultIds: Array.isArray(rec.linkedVaultIds) ? [...new Set(rec.linkedVaultIds)] : [],
+      pipeline: rec.pipeline ? { ...rec.pipeline } : defaultPipeline(assetType),
+      status,
+      releaseIds: Array.isArray(rec.releaseIds)
+        ? [...rec.releaseIds]
+        : (rec.promotedToReleaseId ? [rec.promotedToReleaseId] : []),
+      releaseSource: rec.releaseSource || (rec.sourceStoryId ? 'story' : 'manual'),
+      series: assetType === 'release'
+        ? (['standard', 'workshop', 'experimental', 'event_bot'].includes(rec.series) ? rec.series : 'standard')
+        : rec.series,
+      sourceStoryId: rec.sourceStoryId || null,
+      iterationLabel: rec.iterationLabel || '',
+      previousMetrics: rec.previousMetrics || null,
+      metricsHistory: Array.isArray(rec.metricsHistory) ? [...rec.metricsHistory] : [],
+      lifecycleEvents: Array.isArray(rec.lifecycleEvents) ? [...rec.lifecycleEvents] : [],
+      projectId: rec.projectId || null,
+      visibility: rec.visibility || null,
+      scheduledDate: rec.scheduledDate || null,
+      metrics: rec.metrics || { messages: 0, uniqueChats: 0, favorites: 0 },
+      intendedCategory: rec.intendedCategory || 'character',
+      promotedToVaultId: rec.promotedToVaultId || null,
+      promotedAt: rec.promotedAt || null,
+      task: assetType === 'concept_stub' ? task : (rec.task || ''),
+      originKind: assetType === 'concept_stub' ? (rec.originKind || 'forge') : (rec.originKind || null),
+      originLabel: rec.originLabel || '',
+      originStoryId: rec.originStoryId || null,
+      createdAt: rec.createdAt || now,
+      updatedAt: now
+    };
+  }
+
+  function togglePipeline(record, step, options = {}) {
+    if (!STORY_PIPELINE.includes(step)) throw new Error(`Unknown Story pipeline step: ${step}`);
+    const pipeline = { ...defaultPipeline('story'), ...(record?.pipeline || {}) };
+    pipeline[step] = !pipeline[step];
+    return prepareTrackerRecord({ ...record, pipeline }, options);
+  }
+
+  function withStoryFields(record, fields, options = {}) {
+    return prepareTrackerRecord({
+      ...record,
+      name: fields.name,
+      universe: fields.universe || '',
+      priority: fields.priority || null,
+      project: fields.project || '',
+      tags: parseList(fields.tags),
+      notes: fields.notes || '',
+      status: STORY_STATUSES.includes(fields.status) ? fields.status : (record?.status || 'Active')
+    }, options);
+  }
+
+  function withStubFields(record, fields, options = {}) {
+    const task = String(fields.task || '').trim();
+    return prepareTrackerRecord({
+      ...record,
+      name: fields.name,
+      intendedCategory: fields.intendedCategory || record?.intendedCategory || 'character',
+      universe: fields.universe || '',
+      priority: fields.priority || null,
+      task,
+      project: task,
+      tags: parseList(fields.tags),
+      notes: fields.notes || ''
+    }, options);
+  }
+
+  function withLinkedVaultIds(record, linkedVaultIds, options = {}) {
+    return prepareTrackerRecord({
+      ...record,
+      linkedVaultIds: [...new Set(linkedVaultIds || [])]
+    }, options);
+  }
+
+
   const api = {
     STORY_PIPELINE,
     STEP_LABELS,
     STORY_STATUSES,
     CATEGORY_LABELS,
+    STUB_CATEGORIES,
+    defaultPipeline,
+    parseList,
+    parseNames,
+    prepareTrackerRecord,
+    togglePipeline,
+    withStoryFields,
+    withStubFields,
+    withLinkedVaultIds,
     normalizeStory,
     readiness,
     readyToSpawn,
