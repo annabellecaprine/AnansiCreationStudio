@@ -86,10 +86,12 @@ canonical identity. Dashboard standup on that base bakes in the mess.
   no picture means no Gallery profile yet. Blank profile image = the
   blank spiderweb Forge already uses on character cards with no cover —
   theme-consistent "no Gallery profile" marker.
-- Relationship activation defaults: think over, see what makes sense —
-  not decided yet.
-
-## Open questions
-
-- Identity ID format?
-- Relationship activation defaults per ensemble type?
+- **Identity ID = slug** from name, collision suffix. Assume people will
+  use it; human-readable in receipts/logs.
+- **Relationship activation default = archive.** Great future feature;
+  relationships exist, activation flips on deliberately.
+- **No auto-merge ever.** Additive links first; duplicates stay until
+  Bradley reviews each, typed confirmation. Almost all duplicates are
+  literal duplicates; a **diff note** per duplicate pair (identical /
+  differs in X) makes review trivial — Bradley knows which versions are
+  unique.
