@@ -234,7 +234,44 @@ document.getElementById("gkExport")?.addEventListener("click",()=>{
 <p><button id="llmSave">💾 Save LLM settings</button> <span id="llmStatus"></span></p></section>
 <script>(function(){var c={};try{c=JSON.parse(localStorage.getItem("anansi-llm-settings")||"{}")}catch(e){}
 llmEndpoint.value=c.endpoint||"";llmModel.value=c.model||"";llmKey.value=c.apiKey||"";
-llmSave.onclick=function(){localStorage.setItem("anansi-llm-settings",JSON.stringify({endpoint:llmEndpoint.value.trim(),model:llmModel.value.trim(),apiKey:llmKey.value.trim()}));llmStatus.textContent="✓ saved locally";};})();</script><footer class="standing"><a href="https://docs.google.com/forms/d/e/1FAIpQLSc7d3BIiCrfhPvGaeMfUmBKrV-xNJ4Z_PkkhEv_c6QXgVNHQA/formResponse">Contact</a><a href="https://ko-fi.com/fechin">Support Us</a></footer><script>
+llmSave.onclick=function(){localStorage.setItem("anansi-llm-settings",JSON.stringify({endpoint:llmEndpoint.value.trim(),model:llmModel.value.trim(),apiKey:llmKey.value.trim()}));llmStatus.textContent="✓ saved locally";};})();</script><section id="settings-page" hidden>
+<h2>⚙ Settings</h2>
+<div class="card"><h3>📁 Document Root</h3><p>Your files will all be stored here. This will create a folder named <strong>AnansiCreationStudio</strong> in this directory. Each Federation platform will have its own document root within this folder.</p><p><button id="docRootPick">Choose folder</button> <span id="docRootName" class="muted">not set</span></p></div>
+<div class="card"><h3>🤖 LLM API (Text Chat)</h3><p class="muted">Enter your text-chat models once. Tick which tools may pick from each. Keys stay isolated here in Dashboard — tools borrow access, never hold secrets. Each tool picks its roles in its own menu.</p><div id="llmPool"></div><p><button id="llmAdd">+ Add model</button></p></div>
+<div class="card"><h3>🎨 ComfyUI (Image &amp; Music Generation)</h3><p>ComfyUI runs on your computer and does the actual generating. The Studio talks to it through small courier programs so guest keys can borrow your GPU safely — guests never touch ComfyUI directly.</p><ol><li>Install ComfyUI and your models (Krea for images, ACE-Step for music).</li><li>Start ComfyUI locally.</li><li>Start the Gallery courier (port 8765) and Booth courier (port 8766).</li><li>Start Transport (port 8767) — this is the front door guest keys use.</li><li>Create a guest key below and export the guest store for Transport.</li></ol><p class="muted">Endpoints are local to your computer. Nothing here is sent anywhere else.</p></div>
+<div class="card"><h3>🔑 Guest Keys</h3><p class="muted">Let someone borrow your computer's generation power for a limited time. Library Sharing: Coming Soon.</p><div id="gkMount"></div></div>
+<div class="card"><h3>💾 Backup / Exports</h3><p>Slim backup of the whole Studio, per-tool exports, restore from backup. API keys and guest secrets are never included.</p><p><label><input type="checkbox" id="bkHistory"> Include history sidecars</label> <label><input type="checkbox" id="bkGzip" checked> Gzip</label></p><p><button id="bkNow">⬇ Slim backup now</button> <button id="bkRestore">Restore…</button></p><p id="bkStatus" class="muted"></p></div>
+<div class="card" style="border-color:#e86a6a"><h3>⚠ Danger Zone</h3><p>Reset any or all. Check boxes, read the warning, then type PURGE.</p><div id="dzBoxes"></div><p id="dzWarn" class="muted">Nothing selected.</p><p><button id="dzOkay" disabled>Okay</button></p><div id="dzConfirm" hidden><p id="dzRepeat"></p><p><input id="dzType" placeholder="Type PURGE" autocomplete="off"> <button id="dzPurge">Purge</button></p></div><p id="dzStatus" class="muted"></p></div>
+</section>
+<script>
+(function(){
+const TOOLS=['Forge','Workbench','Gallery','Composer','Writer'];
+const KEY='anansi-llm-pool';
+function load(){try{return JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){return[]}}
+function save(m){localStorage.setItem(KEY,JSON.stringify(m))}
+function render(){
+ const pool=document.getElementById('llmPool'); if(!pool)return;
+ const models=load();
+ pool.innerHTML=models.length?models.map((m,i)=>'<div class="card"><strong>'+m.source+'</strong> · '+m.name+'<div>'+TOOLS.map(t=>'<label style="margin-right:10px"><input type="checkbox" data-llm-tool="'+i+':'+t+'" '+(m.tools.includes(t)?'checked':'')+'> '+t+'</label>').join('')+'</div><p class="muted">'+m.endpoint+' · key '+(m.apiKey?'•••• set':'not set')+'</p></div>').join(''):'<p class="muted">No models yet. Chutes and Local recommended; Omni/custom endpoint available.</p>';
+ pool.querySelectorAll('[data-llm-tool]').forEach(cb=>cb.onchange=()=>{const [i,t]=cb.dataset.llmTool.split(':');const ms=load();const set=new Set(ms[i].tools);cb.checked?set.add(t):set.delete(t);ms[i].tools=[...set];save(ms);});
+}
+const add=document.getElementById('llmAdd');
+if(add)add.onclick=()=>{const name=prompt('Model name');if(!name)return;const source=prompt('Source: Chutes, Local, or Omni','Chutes');const endpoint=prompt('Endpoint',source==='Local'?'http://localhost:11434':'https://llm.chutes.ai/v1');const apiKey=prompt('API key (stored only here)','')||'';const ms=load();ms.push({name,source,endpoint,apiKey,tools:[]});save(ms);render();};
+render();
+const pick=document.getElementById('docRootPick');
+if(pick)pick.onclick=async()=>{try{const h=await showDirectoryPicker();localStorage.setItem('anansi-document-root',h.name);document.getElementById('docRootName').textContent=h.name+'/AnansiCreationStudio';}catch(e){}};
+const dzItems=['Guest keys','LLM model pool','Document root setting','Dashboard layout'];
+const dz=document.getElementById('dzBoxes');
+if(dz){dz.innerHTML=dzItems.map((x,i)=>'<label style="display:block"><input type="checkbox" data-dz="'+i+'"> '+x+'</label>').join('');
+const warn=document.getElementById('dzWarn'),okay=document.getElementById('dzOkay');
+function sel(){return [...dz.querySelectorAll('[data-dz]:checked')].map(c=>dzItems[c.dataset.dz])}
+dz.onchange=()=>{const s=sel();warn.textContent=s.length?'⚠ You are about to delete: '+s.join(', ')+'. This cannot be undone.':'Nothing selected.';okay.disabled=!s.length;};
+okay.onclick=()=>{document.getElementById('dzConfirm').hidden=false;document.getElementById('dzRepeat').textContent='⚠ Final warning. You are deleting: '+sel().join(', ')+'. Type PURGE to confirm.';};
+document.getElementById('dzPurge').onclick=()=>{if(document.getElementById('dzType').value!=='PURGE'){document.getElementById('dzStatus').textContent='Type PURGE exactly.';return;}const s=sel();if(s.includes('Guest keys'))localStorage.removeItem('anansi-guest-keys');if(s.includes('LLM model pool'))localStorage.removeItem(KEY);if(s.includes('Document root setting'))localStorage.removeItem('anansi-document-root');document.getElementById('dzStatus').textContent='✓ Purged: '+s.join(', ');render();};}
+const bk=document.getElementById('bkNow');
+if(bk)bk.onclick=()=>{const data={exportedAt:new Date().toISOString(),documentRoot:localStorage.getItem('anansi-document-root'),llmPool:load().map(m=>({...m,apiKey:undefined}))};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='anansi-studio-settings-backup.json';a.click();document.getElementById('bkStatus').textContent='✓ Settings backup downloaded. Keys never included.';};
+})();
+</script><footer class="standing"><a href="https://docs.google.com/forms/d/e/1FAIpQLSc7d3BIiCrfhPvGaeMfUmBKrV-xNJ4Z_PkkhEv_c6QXgVNHQA/formResponse">Contact</a><a href="https://ko-fi.com/fechin">Support Us</a></footer><script>
 document.body.classList.add('on-splash');
 document.querySelectorAll('.splash-card').forEach(c=>c.addEventListener('click',()=>{
   document.body.classList.remove('on-splash');
@@ -252,4 +289,20 @@ const i=document.createElement('img');i.src=logo.src;i.alt='Anansi Creation Stud
 o.appendChild(i);document.body.appendChild(o);
 setTimeout(()=>{o.classList.add('done');setTimeout(()=>o.remove(),1100);},5000);
 o.onclick=()=>{o.classList.add('done');setTimeout(()=>o.remove(),1100);};})();
+</script><script>
+(function(){
+const sp=document.getElementById('settings-page');
+document.querySelectorAll('.splash-card').forEach(c=>c.addEventListener('click',()=>{
+ if(c.dataset.tab==='settings'){document.body.classList.remove('on-splash');
+  document.querySelectorAll('main,header,nav').forEach(e=>e.style.display='none');
+  sp.hidden=false;window.scrollTo(0,0);
+  const gk=document.querySelector('section:has(#gkList)');
+  const mount=document.getElementById('gkMount');
+  if(gk&&mount&&!mount.contains(gk))mount.appendChild(gk);
+ } else {sp.hidden=true;}
+}));
+const back=document.createElement('button');back.textContent='← Back to Dashboard';
+back.onclick=()=>{sp.hidden=true;document.querySelectorAll('main,header,nav').forEach(e=>e.style.display='');document.body.classList.add('on-splash');};
+sp.prepend(back);
+})();
 </script></body></html>
