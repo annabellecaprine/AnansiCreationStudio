@@ -1,0 +1,12 @@
+const assert=require('assert');const M=require('../metrics/metrics-data.js');
+const rel={id:'r1',visibility:'Public',janitorUrl:'https://janitorai.com/characters/123e4567-e89b-12d3-a456-426614174000_x'};
+assert.strictEqual(M.uuidFromUrl(rel.janitorUrl),'123e4567-e89b-12d3-a456-426614174000');
+let records=[];let e=M.evaluate(records,rel,{totalChats:1114,uniqueChats:102,favorites:5},{favoritesCapturedAt:'2026-12-30T00:00:00Z'});
+assert.strictEqual(e.action,'record');records.push(e.snapshot);
+e=M.evaluate(records,rel,{totalChats:1114,uniqueChats:102,favorites:5},{favoritesCapturedAt:'2026-12-30T00:00:00Z'});
+assert.strictEqual(e.action,'duplicate');
+e=M.evaluate(records,rel,{totalChats:1000,uniqueChats:102,favorites:5},{});
+assert.ok(e.snapshot.warning);
+assert.strictEqual(M.median([1,2,3,4]),2.5);
+assert.strictEqual(M.seedCandidates([{id:'r2',assetType:'release',metrics:{messages:10}}]).length,1);
+console.log('metrics tests passed');

@@ -104,7 +104,7 @@ footer.standing a:hover{background:#e8a33d;color:#17141f}
 
 <section data-panel="metrics" hidden><h2>📊 Metrics — federation standup</h2>
 <p class="muted">Short version plus links. Read-only; each tool keeps its domain.</p>
-<div class="grid" id="metric-grid"></div><div id="dashboard-metrics-fetch-test" style="margin-top:16px"></div></section>
+<div id="dashboard-metrics" aria-live="polite"><h2>Metrics</h2><p class="muted">Loading canonical Metrics…</p></div></section>
 <section data-panel="utilities" hidden><h2>🛠 Utilities</h2><p class="muted">Coming soon.</p></section>
 <section class="card" style="margin-top:16px"><h2>🔑 Guest keys</h2>
 <p class="muted">Copy-once secrets, hash-only storage. You own the studio; even the studio doesn't keep a readable copy.</p>
@@ -419,9 +419,12 @@ if(gkOld&&mount&&!mount.contains(gkOld))mount.appendChild(gkOld);
     if(mount)mount.innerHTML='<h2>Launchpad</h2><p class="muted">Launchpad module could not load. Nothing was written.</p>';
   });
   const metricsBase=location.pathname.includes('/dashboard/')?'../metrics/':'metrics/';
-  const metricsScript=document.createElement('script');
-  metricsScript.src=metricsBase+'metrics-fetch-test.js';
-  document.body.appendChild(metricsScript);
+  const metricsCss=document.createElement('link');
+  metricsCss.rel='stylesheet';metricsCss.href=metricsBase+'metrics.css';document.head.appendChild(metricsCss);
+  const dataScript=document.createElement('script');
+  dataScript.src=metricsBase+'metrics-data.js';
+  dataScript.onload=()=>{const s=document.createElement('script');s.src=metricsBase+'metrics.js';document.body.appendChild(s);};
+  document.body.appendChild(dataScript);
   loadProject('projects-data.js').then(()=>loadProject('projects.js')).catch(()=>{
     const mount=document.getElementById('dashboard-projects');
     if(mount)mount.innerHTML='<h2>Projects</h2><p class="muted">Projects module could not load. Nothing was written.</p>';

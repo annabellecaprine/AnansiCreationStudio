@@ -1,0 +1,6 @@
+.metrics-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.metrics-tabs button{border-radius:999px;padding:7px 13px;cursor:pointer}
+.metrics-tabs button[aria-selected="true"]{font-weight:700}.metrics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+.metrics-card{border:1px solid var(--border,#463a73);border-radius:14px;padding:14px}.metrics-big{font-size:26px;font-weight:800}
+.metrics-table{width:100%;border-collapse:collapse}.metrics-table td,.metrics-table th{padding:8px;border-bottom:1px solid var(--border,#463a73);text-align:left}
+.metrics-bar{height:13px;background:rgba(127,127,127,.25);border-radius:7px;overflow:hidden}.metrics-bar i{display:block;height:100%;background:#f0c75e}
+.metrics-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.metrics-note{border-left:4px solid #f0c75e;padding-left:10px;margin:8px 0}
