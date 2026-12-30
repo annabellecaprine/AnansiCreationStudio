@@ -143,7 +143,8 @@ assert(ui.includes('Manage linked assets'), 'linked asset manager is present');
 assert(ui.includes('Bulk cast'), 'bulk cast is present');
 assert(ui.includes('Most recently updated'), 'recent sort is present');
 assert(ui.includes('window.scrollTo(scrollX, scrollY)'), 'render preserves page scroll');
-assert(ui.includes('preventScroll: true'), 'pipeline focus restore does not autocenter');
+assert(ui.includes('togglePipelineInPlace'), 'pipeline pills update in place without table re-render');
+assert(ui.includes('no table re-render, no re-sort, no'), 'pipeline scroll fix is explicit');
 assert(ui.includes('toggle-ready'), 'Ready to Spawn is a filter');
 assert(ui.includes('indexedDB.databases()'), 'existing database is verified before opening');
 assert(ui.includes('state.expandedStoryId = state.expandedStoryId === storyId ? null : storyId'),

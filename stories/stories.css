@@ -120,3 +120,6 @@
   .ds-dialog-backdrop { padding:.75rem; }
   .ds-link-list { grid-template-columns:1fr; }
 }
+
+.ds-step[aria-disabled="true"] { opacity:.65; }
+.ds-notice-error { border-color:#b45309; background:#2a1a00; color:#ffe0a1; }

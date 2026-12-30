@@ -16,7 +16,7 @@
     records: [], components: [], stories: [],
     filters: { status: 'Active', search: '', universe: 'all', priority: 'all', sort: 'readiness-desc', readyOnly: false },
     expandedStoryId: null, expandedStubId: null, dialog: null,
-    restoreFocus: null, linkDraft: new Set(), linkFilters: { search: '', category: 'all', universe: 'all' }
+    busyPills: new Set(), linkDraft: new Set(), linkFilters: { search: '', category: 'all', universe: 'all' }
   };
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
@@ -529,11 +529,6 @@
     if (state.dialog?.focusFirst) {
       state.dialog.focusFirst = false;
       mount.querySelector('.ds-dialog input:not([readonly]), .ds-dialog textarea, .ds-dialog select')?.focus({ preventScroll: true });
-    } else if (state.restoreFocus && !state.busy) {
-      const target = mount.querySelector(state.restoreFocus);
-      state.restoreFocus = null;
-      target?.focus({ preventScroll: true });
-      window.scrollTo(scrollX, scrollY);
     }
   }
 
@@ -563,6 +558,70 @@
       render();
     }
   }
+
+  function showNotice(message, isError = false) {
+    state.notice = isError ? '' : message;
+    state.error = isError ? message : '';
+    let notice = mount.querySelector('.ds-notice');
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.className = 'ds-notice';
+      notice.setAttribute('role', 'status');
+      mount.querySelector('.ds-shell')?.appendChild(notice);
+    }
+    notice.classList.toggle('ds-notice-error', isError);
+    notice.textContent = message;
+  }
+
+  function paintPipelinePill(button, story, step) {
+    const done = Boolean(story.pipeline?.[step]);
+    button.classList.toggle('done', done);
+    button.setAttribute('aria-pressed', String(done));
+    button.textContent = `${done ? '✓' : '○'} ${Data.STEP_LABELS[step]}`;
+    const row = button.closest('tr');
+    const readinessCell = row?.querySelector('td:nth-child(9) strong');
+    if (readinessCell) readinessCell.textContent = `${Math.round(Data.readiness(story) * 100)}%`;
+    const hubBadge = row?.nextElementSibling?.querySelector('.ds-meta .ds-badge:last-child');
+    if (hubBadge && hubBadge.textContent.includes('% ready')) {
+      hubBadge.textContent = `${Math.round(Data.readiness(story) * 100)}% ready`;
+    }
+    const readyButton = mount.querySelector('[data-ds-action="toggle-ready"]');
+    if (readyButton) readyButton.textContent = `● Ready to Spawn (${counts().ready})`;
+  }
+
+  async function togglePipelineInPlace(button, storyId, step) {
+    const key = `${storyId}:${step}`;
+    if (state.busyPills.has(key)) return;
+    const story = storyById(storyId);
+    if (!story) return;
+    const previous = Boolean(story.pipeline?.[step]);
+    state.busyPills.add(key);
+    button.setAttribute('aria-disabled', 'true');
+    // Optimistic in-place update: no table re-render, no re-sort, no
+    // focus loss, and therefore no scroll jump. The row stays exactly
+    // where Bradley clicked it until he refreshes or changes sort.
+    story.pipeline = { ...story.pipeline, [step]: !previous };
+    paintPipelinePill(button, story, step);
+    try {
+      const updated = await mutateTrackerRecord(storyId, existing =>
+        Data.togglePipeline(existing, step, { now: nowISO() }));
+      const recordIndex = state.records.findIndex(record => record.id === storyId);
+      if (recordIndex >= 0) state.records[recordIndex] = updated;
+      const normalized = Data.normalizeStory(updated);
+      const storyIndex = state.stories.findIndex(item => item.id === storyId);
+      if (storyIndex >= 0 && normalized) state.stories[storyIndex] = normalized;
+      paintPipelinePill(button, normalized || story, step);
+      showNotice(`${story.name}: ${Data.STEP_LABELS[step]} ${previous ? 'cleared' : 'marked done'}.`);
+    } catch (error) {
+      story.pipeline = { ...story.pipeline, [step]: previous };
+      paintPipelinePill(button, story, step);
+      showNotice(error?.message || String(error), true);
+    } finally {
+      state.busyPills.delete(key);
+      button.removeAttribute('aria-disabled');
+    }
+  }
+
 
   async function perform(successNotice, work) {
     if (state.busy) return;
@@ -650,16 +709,9 @@
         openDialog({ type: 'links', storyId });
         break;
       }
-      case 'toggle-pipeline': {
-        const step = action.dataset.step;
-        const story = storyById(storyId);
-        state.restoreFocus = `[data-ds-action="toggle-pipeline"][data-story-id="${CSS.escape(storyId)}"][data-step="${step}"]`;
-        perform(`${story?.name || 'Story'}: ${Data.STEP_LABELS[step]} ${story?.pipeline?.[step] ? 'cleared' : 'marked done'}.`, async () => {
-          await mutateTrackerRecord(storyId, existing =>
-            Data.togglePipeline(existing, step, { now: nowISO() }));
-        });
+      case 'toggle-pipeline':
+        togglePipelineInPlace(action, storyId, action.dataset.step);
         break;
-      }
       case 'toggle-archive': {
         const story = storyById(storyId);
         const nextStatus = story?.status === 'Archived' ? 'Active' : 'Archived';
