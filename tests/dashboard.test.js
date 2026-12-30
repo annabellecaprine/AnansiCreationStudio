@@ -2,7 +2,7 @@ const assert=require('assert'),fs=require('fs');
 const html=fs.readFileSync('dashboard/index.html','utf8');
 for(const s of ['Stories','Projects / Assembly','Launchpad','Metrics','fountain-pen spider logo','optional-tools'])assert(html.includes(s),s);
 assert(html.includes('class="emblem-img"'),'compact emblem branding on work screens');
-assert(html.includes('body[data-screen="stories"] main{max-width:min(1680px'),'Stories uses the wide work surface');
+assert(html.includes('body[data-screen="stories"] main,body[data-screen="projects"] main{max-width:min(1680px'),'Stories and Projects use the wide work surface');
 console.log('dashboard frame ok');
 
 // Both static entry points must serve the same menu and route controller.
