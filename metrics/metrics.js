@@ -3,7 +3,7 @@
   const M=window.AnansiMetricsData;
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmt=v=>v===null||v===undefined?'—':Number(v).toLocaleString();
-  let state={records:[],projects:[],receipts:[],tab:'overview',pool:{},notice:'',openId:null};
+  let state={records:[],projects:[],receipts:[],tab:'overview',pool:{},notice:'',openId:null,sort:'total',search:'',universe:'all',series:'all',chart:'totalChats'};
   const req=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
   async function db(){const dbs=await indexedDB.databases();if(!dbs.some(d=>d.name==='anansi-forge'))return null;return req(indexedDB.open('anansi-forge'));}
   async function load(){const d=await db();if(!d){mount.innerHTML='<h2>Metrics</h2><p class="muted">Forge database not found on this origin. Nothing was written.</p>';return;}
@@ -23,24 +23,60 @@
       ${card('Receipts',state.receipts.length,'Bot freezes '+state.receipts.filter(r=>r.kind==='bot-freeze').length+' · Lorebooks '+state.receipts.filter(r=>r.kind==='lorebook-export').length)}
       ${card('Data health',seeded+' / '+rel.filter(r=>r.status!=='Archived').length,'Releases with canonical snapshot · Failed pulls '+failed)}
     </div>`;}
-  function bots(){const rows=M.pool(releases(),state.records,state.pool).sort((a,b)=>(b.snapshot?.totalChats||0)-(a.snapshot?.totalChats||0));
+  function growthChart(rows){const ids=new Set(rows.map(r=>r.release.id));
+    const snaps=state.records.filter(r=>r.assetType==='metric-snapshot'&&r.status==='accepted'&&ids.has(r.releaseId)).sort((a,b)=>String(a.capturedAt).localeCompare(String(b.capturedAt)));
+    if(snaps.length<2)return '<p class="muted">Growth chart appears as canonical snapshots accrue. No fabricated legacy curve.</p>';
+    const byDay={};const latestBy={};
+    snaps.forEach(sn=>{latestBy[sn.releaseId]=sn;const day=String(sn.capturedAt).slice(0,10);
+      byDay[day]=Object.values(latestBy).reduce((sum,x)=>sum+(x[state.chart]||0),0);});
+    const points=Object.entries(byDay).sort();const max=Math.max(1,...points.map(p=>p[1]));const min=Math.min(...points.map(p=>p[1]));
+    const coords=points.map((p,i)=>`${points.length===1?360:i/(points.length-1)*700+10},${150-(p[1]-min)/Math.max(1,max-min)*130}`).join(' ');
+    const label={totalChats:'Total Chats',uniqueChats:'Unique Chats',favorites:'Favorites'}[state.chart];
+    return `<svg viewBox="0 0 720 175" role="img" aria-label="${label} growth" style="width:100%;height:auto">
+      <line x1="10" y1="150" x2="710" y2="150" stroke="currentColor" opacity=".4"/>
+      <polyline points="${coords}" fill="none" stroke="#f0c75e" stroke-width="3"/>
+      ${points.map((p,i)=>`<circle cx="${points.length===1?360:i/(points.length-1)*700+10}" cy="${150-(p[1]-min)/Math.max(1,max-min)*130}" r="4" fill="#f0c75e"><title>${p[0]}: ${fmt(p[1])}</title></circle>`).join('')}
+      <text x="10" y="18" fill="currentColor">${label}: ${fmt(points[0][1])} → ${fmt(points[points.length-1][1])}</text>
+      <text x="10" y="170" fill="currentColor">${points[0][0]}</text><text x="620" y="170" fill="currentColor">${points[points.length-1][0]}</text></svg>
+      <details><summary>Chart data table</summary><table class="metrics-table"><tr><th>Date</th><th>${label}</th></tr>
+      ${points.map(p=>`<tr><td>${p[0]}</td><td>${fmt(p[1])}</td></tr>`).join('')}</table></details>`;}
+  function bots(){let rows=M.pool(releases(),state.records,state.pool);
+    const universes=[...new Set(releases().map(r=>r.universe).filter(Boolean))].sort();
+    const series=[...new Set(releases().map(r=>r.series||'standard'))].sort();
+    rows=rows.filter(r=>(state.universe==='all'||r.release.universe===state.universe)&&(state.series==='all'||(r.release.series||'standard')===state.series)&&(!state.search||r.release.name.toLowerCase().includes(state.search)));
+    const key={total:r=>r.snapshot?.totalChats||0,unique:r=>r.snapshot?.uniqueChats||0,favorites:r=>r.snapshot?.favorites||0,mpc:r=>r.mpc||0,name:r=>r.release.name}[state.sort];
+    rows.sort((a,b)=>state.sort==='name'?String(key(a)).localeCompare(String(key(b))):key(b)-key(a));
     const total=rows.reduce((s,r)=>s+(r.snapshot?.totalChats||0),0),unique=rows.reduce((s,r)=>s+(r.snapshot?.uniqueChats||0),0),favs=rows.reduce((s,r)=>s+(r.snapshot?.favorites||0),0);
     const med=M.median(rows.map(r=>r.mpc));const max=Math.max(1,...rows.map(r=>r.snapshot?.totalChats||0));
     const toggle=(k,label)=>`<label><input type="checkbox" data-pool="${k}" ${state.pool[k]?'checked':''}> ${label}</label>`;
+    const buckets=[[0,5,'0–5'],[5,10,'5–10'],[10,20,'10–20'],[20,40,'20–40'],[40,Infinity,'40+']].map(([lo,hi,label])=>({label,count:rows.filter(r=>r.mpc!==null&&r.mpc>=lo&&r.mpc<hi).length}));
+    const bucketMax=Math.max(1,...buckets.map(b=>b.count));
+    const leaders=[...rows].filter(r=>r.snapshot).slice(0,5);
     return `<div class="metrics-actions">${toggle('private','Private')}${toggle('preRelease','Pre-Release')}${toggle('archived','Archived')}
+      <input data-search placeholder="Search Bots" value="${esc(state.search)}">
+      <select data-universe><option value="all">All universes</option>${universes.map(u=>`<option ${state.universe===u?'selected':''}>${esc(u)}</option>`).join('')}</select>
+      <select data-series><option value="all">All series</option>${series.map(u=>`<option ${state.series===u?'selected':''}>${esc(u)}</option>`).join('')}</select>
+      <select data-sort>${[['total','Sort: Total Chats'],['unique','Sort: Unique Chats'],['favorites','Sort: Favorites'],['mpc','Sort: MpC'],['name','Sort: Name']].map(([v,l])=>`<option value="${v}" ${state.sort===v?'selected':''}>${l}</option>`).join('')}</select>
       <button data-act="seed">Seed canonical from current counts</button><button data-act="bulk">Run Metrics (Studio proxy)</button><button data-act="refresh">Refresh</button></div>
       <div class="metrics-grid">
       <div class="metrics-card"><div class="muted">Total Chats</div><div class="metrics-big">${fmt(total)}</div></div>
       <div class="metrics-card"><div class="muted">Unique Chats</div><div class="metrics-big">${fmt(unique)}</div></div>
       <div class="metrics-card"><div class="muted">Favorites</div><div class="metrics-big">${fmt(favs)}</div></div>
       <div class="metrics-card"><div class="muted">Median MpC</div><div class="metrics-big">${med===null?'—':med.toFixed(2)}</div></div></div>
+      <div class="metrics-grid" style="margin-top:12px">
+      <div class="metrics-card"><h3>Growth — canonical only</h3>
+        <div class="metrics-actions">${[['totalChats','Total'],['uniqueChats','Unique'],['favorites','Favorites']].map(([v,l])=>`<button data-chart="${v}" aria-pressed="${state.chart===v}">${l}</button>`).join('')}</div>
+        ${growthChart(rows)}</div>
+      <div class="metrics-card"><h3>MpC distribution</h3>
+        ${buckets.map(b=>`<div>${b.label} MpC · ${b.count} Bot(s)<div class="metrics-bar"><i style="width:${Math.round(b.count/bucketMax*100)}%"></i></div></div>`).join('')}
+        <h3>Leaderboard — current sort</h3><ol>${leaders.map(r=>`<li>${esc(r.release.name)} — Total ${fmt(r.snapshot.totalChats)} · Unique ${fmt(r.snapshot.uniqueChats)} · MpC ${r.mpc===null?'—':r.mpc.toFixed(2)}</li>`).join('')||'<li>No snapshots yet.</li>'}</ol></div></div>
       <div class="metrics-card" style="margin-top:12px"><h3>Bots — canonical snapshots only</h3>
       <table class="metrics-table"><tr><th>Bot</th><th>Total</th><th>Unique</th><th>Favorites</th><th>MpC</th><th>Δ30d</th><th></th></tr>
       ${rows.map(r=>`<tr><td><button data-open="${r.release.id}">${esc(r.release.name)}</button><div class="metrics-bar"><i style="width:${Math.round((r.snapshot?.totalChats||0)/max*100)}%"></i></div></td>
         <td>${fmt(r.snapshot?.totalChats)}</td><td>${fmt(r.snapshot?.uniqueChats)}</td><td>${fmt(r.snapshot?.favorites)}</td>
         <td>${r.mpc===null?'—':r.mpc.toFixed(2)}</td><td>${r.delta30?('+'+fmt(r.delta30.totalChats)):'—'}</td>
         <td><button data-fetch="${r.release.id}">Fetch</button></td></tr>
-        ${state.openId===r.release.id?hub(r.release):''}`).join('')||'<tr><td colspan="7">No canonical snapshots yet. Seed from current counts to begin.</td></tr>'}
+        ${state.openId===r.release.id?hub(r.release):''}`).join('')||'<tr><td colspan="7">No Bots match. Seed from current counts or clear filters.</td></tr>'}
       </table></div>`;}
   function hub(release){const snaps=M.snapshotsFor(state.records,release.id);const notes=state.records.filter(r=>r.assetType==='timeline-note'&&r.releaseId===release.id).sort((a,b)=>String(b.timestamp).localeCompare(String(a.timestamp)));
     return `<tr><td colspan="7"><h4>${esc(release.name)} — timeline</h4>
@@ -56,6 +92,11 @@
     <div class="metrics-tabs">${tabs.map(([id,label])=>`<button data-tab="${id}" aria-selected="${state.tab===id}">${label}</button>`).join('')}</div>
     ${state.tab==='overview'?overview():state.tab==='bots'?bots():`<div class="metrics-card"><h3>${esc(tabs.find(t=>t[0]===state.tab)[1])}</h3><p class="muted">Internal metrics contract not published yet. This tab lights up when the tool publishes its summary/receipts.</p></div>`}`;
     mount.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.tab;render();});
+    mount.querySelectorAll('[data-sort]').forEach(c=>c.onchange=()=>{state.sort=c.value;render();});
+    mount.querySelectorAll('[data-search]').forEach(c=>c.oninput=()=>{state.search=c.value.toLowerCase();render();const n=mount.querySelector('[data-search]');n.focus();n.setSelectionRange(n.value.length,n.value.length);});
+    mount.querySelectorAll('[data-universe]').forEach(c=>c.onchange=()=>{state.universe=c.value;render();});
+    mount.querySelectorAll('[data-series]').forEach(c=>c.onchange=()=>{state.series=c.value;render();});
+    mount.querySelectorAll('[data-chart]').forEach(c=>c.onclick=()=>{state.chart=c.dataset.chart;render();});
     mount.querySelectorAll('[data-pool]').forEach(c=>c.onchange=()=>{state.pool[c.dataset.pool]=c.checked;render();});
     mount.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>{state.openId=state.openId===b.dataset.open?null:b.dataset.open;render();});
     mount.querySelectorAll('[data-fetch]').forEach(b=>b.onclick=()=>fetchOne(b.dataset.fetch));
