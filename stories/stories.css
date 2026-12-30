@@ -23,10 +23,11 @@
 .ds-message { border:1px solid var(--ds-line); border-radius:14px; padding:1rem; background:var(--panel); }
 .ds-message h3 { margin:.1rem 0 .4rem; }
 .ds-table-wrap { overflow:auto; border:1px solid var(--ds-line); border-radius:14px; background:rgba(23,19,31,.55); }
-.ds-table { border-collapse:collapse; min-width:1040px; width:100%; font-size:.9rem; }
+.ds-table { border-collapse:collapse; min-width:1180px; width:100%; font-size:.9rem; }
 .ds-table th, .ds-table td { padding:.7rem .65rem; border-bottom:1px solid var(--ds-line); text-align:left; vertical-align:middle; }
 .ds-table th { color:var(--muted); font-size:.72rem; letter-spacing:.05em; text-transform:uppercase; background:#1d1729; }
 .ds-story-row[aria-expanded="true"] { background:rgba(139,111,216,.14); }
+.ds-table td:first-child { min-width:210px; }
 .ds-name { border:0; background:none; color:#e9ddff; padding:0; border-radius:0; font-weight:800; text-align:left; }
 .ds-name:hover { color:var(--gold); }
 .ds-badge { display:inline-block; border:1px solid var(--ds-line); border-radius:999px; padding:.12rem .5rem; background:#241d33; white-space:nowrap; }

@@ -63,5 +63,7 @@ const ui = fs.readFileSync('stories/stories.js', 'utf8');
 assert(ui.includes("db.transaction(name, 'readonly')"), 'Forge stores open read-only');
 assert(!ui.includes("'readwrite'"), 'read-only slice contains no write transaction');
 assert(ui.includes('indexedDB.databases()'), 'existing database is verified before opening');
+assert(ui.includes('state.expandedStoryId = state.expandedStoryId === storyId ? null : storyId'),
+  'pop-under Hub is an accordion: expanding one Story closes the previous');
 
 console.log('dashboard stories read-only checks ok');
