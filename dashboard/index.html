@@ -47,6 +47,13 @@ input{width:100%;padding:.6rem;border-radius:10px;border:1px solid var(--violet)
 <section data-panel="metrics" hidden><h2>📊 Metrics — federation standup</h2>
 <p class="muted">Short version plus links. Read-only; each tool keeps its domain.</p>
 <div class="grid" id="metric-grid"></div></section>
+<section class="card" style="margin-top:16px"><h2>🔑 Guest keys</h2>
+<p class="muted">Copy-once secrets, hash-only storage. You own the studio; even the studio doesn't keep a readable copy.</p>
+<p><input id="gkName" placeholder="Guest username" autocomplete="off" data-lpignore="true">
+<select id="gkScope"><option value="image.generate">🖼 image.generate</option><option value="song.generate">🎵 song.generate</option></select>
+<input id="gkDays" type="number" value="7" min="1" style="width:70px"> days
+<button id="gkCreate">🔑 Create guest key</button></p>
+<p id="gkSecret"></p><div id="gkList"></div></section>
 </main><footer>Dashboard owns references, choices, receipts, and Stories post-its. Forge personality · Gallery art · Composer songs · Writer prose · Workbench evidence.</footer>
 <script>
 const DATA={
@@ -126,6 +133,24 @@ async function registryCounts(){
   }catch(e){}
 }
 registryCounts();
+
+const GK_KEY="anansi-guest-keys";
+const gkLoad=()=>{try{return JSON.parse(localStorage.getItem(GK_KEY)||"[]")}catch(e){return[]}};
+const gkSave=v=>localStorage.setItem(GK_KEY,JSON.stringify(v));
+async function gkHash(s){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
+function gkSecretGen(){const a=new Uint8Array(24);crypto.getRandomValues(a);return "anansi_"+btoa(String.fromCharCode(...a)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
+function gkRender(){const el=document.getElementById("gkList");if(!el)return;const list=gkLoad();
+ el.innerHTML=list.length?list.map((g,i)=>"<div class=\"card\"><strong>"+esc(g.username)+"</strong> · "+esc(g.scopes.join(", "))+" · expires "+new Date(g.expiresAt).toLocaleDateString()+" · used "+g.usedJobs+"/"+g.allowance+" · fingerprint "+g.fingerprint+(g.revoked?" · ⛔ revoked":"")+" <button data-gk-regen=\""+i+"\">↻ Regenerate</button> <button data-gk-revoke=\""+i+"\">⛔ Revoke</button></div>").join(""):"<p class=\"muted\">No guests yet. Minimum permissions by default.</p>";
+ el.querySelectorAll("[data-gk-regen]").forEach(b=>b.onclick=async()=>{if(prompt("Type REGENERATE")!=="REGENERATE")return;const list=gkLoad();const g=list[+b.dataset.gkRegen];const secret=gkSecretGen();g.secretHash=await gkHash(secret);g.fingerprint=g.secretHash.slice(0,8);g.revoked=false;gkSave(list);document.getElementById("gkSecret").innerHTML="Copy once for <strong>"+esc(g.username)+"</strong>: <code>"+secret+"</code>";gkRender();});
+ el.querySelectorAll("[data-gk-revoke]").forEach(b=>b.onclick=()=>{if(prompt("Type REVOKE")!=="REVOKE")return;const list=gkLoad();list[+b.dataset.gkRevoke].revoked=true;gkSave(list);gkRender();});}
+document.getElementById("gkCreate")?.addEventListener("click",async()=>{
+ const name=document.getElementById("gkName").value.trim();if(!name)return alert("Guest username required");
+ const secret=gkSecretGen();const hash=await gkHash(secret);
+ const list=gkLoad();list.push({username:name,scopes:[document.getElementById("gkScope").value],expiresAt:Date.now()+ (+document.getElementById("gkDays").value||7)*86400000,allowance:50,usedJobs:0,secretHash:hash,fingerprint:hash.slice(0,8),revoked:false});
+ gkSave(list);document.getElementById("gkSecret").innerHTML="Copy once for <strong>"+esc(name)+"</strong>: <code>"+secret+"</code> — never shown again.";
+ gkRender();});
+gkRender();
+
 </script><footer style="text-align:center;padding:18px;color:#b9b0cc">Bug reports &amp; feedback: <a href="mailto:anansicreationstudio@gmail.com" style="color:#e8a33d">anansicreationstudio@gmail.com</a> · <a href="https://ko-fi.com/" style="color:#7fd1c0">Ko-Fi</a></footer><section style="max-width:720px;margin:18px auto;padding:16px;border:1px solid #3d3552;border-radius:14px;background:#221d30">
 <h2>🤖 LLM settings (shared, local only)</h2>
 <p>One place for every Studio tool. Stored in this browser only, never exported.</p>
