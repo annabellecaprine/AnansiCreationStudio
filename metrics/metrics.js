@@ -71,15 +71,17 @@
         ${buckets.map(b=>`<div>${b.label} MpC · ${b.count} Bot(s)<div class="metrics-bar"><i style="width:${Math.round(b.count/bucketMax*100)}%"></i></div></div>`).join('')}
         <h3>Leaderboard — current sort</h3><ol>${leaders.map(r=>`<li>${esc(r.release.name)} — Total ${fmt(r.snapshot.totalChats)} · Unique ${fmt(r.snapshot.uniqueChats)} · MpC ${r.mpc===null?'—':r.mpc.toFixed(2)}</li>`).join('')||'<li>No snapshots yet.</li>'}</ol></div></div>
       <div class="metrics-card" style="margin-top:12px"><h3>Bots — canonical snapshots only</h3>
-      <table class="metrics-table"><tr><th>Bot</th><th>Total</th><th>Unique</th><th>Favorites</th><th>MpC</th><th>Δ30d</th><th></th></tr>
+      <table class="metrics-table"><tr><th>Bot</th><th>Series</th><th>Universe</th><th>Tokens</th><th>Total</th><th>Unique</th><th>Favorites</th><th>MpC</th><th>Δ30d</th><th></th></tr>
       ${rows.map(r=>`<tr><td><button data-open="${r.release.id}">${esc(r.release.name)}</button><div class="metrics-bar"><i style="width:${Math.round((r.snapshot?.totalChats||0)/max*100)}%"></i></div></td>
+        <td>${esc(r.release.series||'standard')}</td><td>${esc(r.release.universe||'—')}</td>
+        <td><input data-tokens="${r.release.id}" type="number" min="0" value="${r.release.tokenCount||''}" placeholder="—" style="width:90px" title="Token count"></td>
         <td>${fmt(r.snapshot?.totalChats)}</td><td>${fmt(r.snapshot?.uniqueChats)}</td><td>${fmt(r.snapshot?.favorites)}</td>
         <td>${r.mpc===null?'—':r.mpc.toFixed(2)}</td><td>${r.delta30?('+'+fmt(r.delta30.totalChats)):'—'}</td>
         <td><button data-fetch="${r.release.id}">Fetch</button></td></tr>
-        ${state.openId===r.release.id?hub(r.release):''}`).join('')||'<tr><td colspan="7">No Bots match. Seed from current counts or clear filters.</td></tr>'}
+        ${state.openId===r.release.id?hub(r.release):''}`).join('')||'<tr><td colspan="10">No Bots match. Seed from current counts or clear filters.</td></tr>'}
       </table></div>`;}
   function hub(release){const snaps=M.snapshotsFor(state.records,release.id);const notes=state.records.filter(r=>r.assetType==='timeline-note'&&r.releaseId===release.id).sort((a,b)=>String(b.timestamp).localeCompare(String(a.timestamp)));
-    return `<tr><td colspan="7"><h4>${esc(release.name)} — timeline</h4>
+    return `<tr><td colspan="10"><h4>${esc(release.name)} — timeline</h4>
       ${snaps.map(s=>`<div>◆ ${esc(s.capturedAt)} · Total ${fmt(s.totalChats)} · Unique ${fmt(s.uniqueChats)} · Favorites ${fmt(s.favorites)} · ${esc(s.source)}/${esc(s.transport)}${s.warning?' · ⚠ '+esc(s.warning):''}</div>`).join('')||'<p class="muted">No snapshots.</p>'}
       ${notes.map(n=>`<div class="metrics-note">◆ ${esc(n.timestamp)} ${esc(n.text)} ${n.tags?.length?'['+esc(n.tags.join(', '))+']':''}</div>`).join('')}
       <div class="metrics-actions"><input data-note="${release.id}" placeholder="Add timeline note" style="min-width:260px">
@@ -99,12 +101,16 @@
     mount.querySelectorAll('[data-chart]').forEach(c=>c.onclick=()=>{state.chart=c.dataset.chart;render();});
     mount.querySelectorAll('[data-pool]').forEach(c=>c.onchange=()=>{state.pool[c.dataset.pool]=c.checked;render();});
     mount.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>{state.openId=state.openId===b.dataset.open?null:b.dataset.open;render();});
+    mount.querySelectorAll('[data-tokens]').forEach(c=>c.onchange=()=>saveTokens(c.dataset.tokens,c.value));
     mount.querySelectorAll('[data-fetch]').forEach(b=>b.onclick=()=>fetchOne(b.dataset.fetch));
     mount.querySelectorAll('[data-add-note]').forEach(b=>b.onclick=()=>addNote(b.dataset.addNote));
     mount.querySelectorAll('[data-save-favs]').forEach(b=>b.onclick=()=>saveFavs(b.dataset.saveFavs));
     const act=mount.querySelector('[data-act="seed"]');if(act)act.onclick=seed;
     const bulk=mount.querySelector('[data-act="bulk"]');if(bulk)bulk.onclick=bulkFetch;
     const refresh=mount.querySelector('[data-act="refresh"]');if(refresh)refresh.onclick=load;}
+  async function saveTokens(id,value){const release=releases().find(r=>r.id===id);if(!release)return;
+    const updated={...release,tokenCount:value===''?null:Math.max(0,Number(value)||0)};
+    await put(updated);state.notice=`Tokens updated for ${release.name}.`;await load();}
   async function seed(){const candidates=M.seedCandidates(state.records);const snaps=candidates.map(r=>M.makeSnapshot(r,{totalChats:r.metrics?.messages,uniqueChats:r.metrics?.uniqueChats,favorites:r.metrics?.favorites},{source:'cutover-seed',transport:'none',favoritesSource:'manual-legacy-current',favoritesCapturedAt:null}));
     if(snaps.length)await putMany(snaps);state.notice=`Seeded ${snaps.length} canonical snapshot(s) from current counts. Already-seeded Releases skipped.`;await load();}
   async function fetchOne(id,quiet){const release=releases().find(r=>r.id===id);const uuid=M.uuidFromUrl(release?.janitorUrl);
