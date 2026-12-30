@@ -100,11 +100,7 @@ footer.standing a:hover{background:#e8a33d;color:#17141f}
 
 <section data-panel="projects" hidden><div id="dashboard-projects" aria-live="polite"><h2>Projects</h2><p class="muted">Loading live Forge Projects…</p></div></section>
 
-<section data-panel="launchpad" hidden><h2>🚀 Launchpad</h2>
-<p class="muted">Launch and scheduling. Optional timers/thresholds stay off unless you turn them on.</p>
-<div class="grid" id="launch-grid"></div>
-<label class="card"><input type="checkbox" id="optional-tools" style="width:auto"> Show optional tools (audit timer, bot-pool threshold, work timer, Last Audit)</label>
-<div class="grid" id="optional-grid" hidden></div></section>
+<section data-panel="launchpad" hidden><div id="dashboard-launchpad" aria-live="polite"><h2>Launchpad</h2><p class="muted">Loading live Forge Releases…</p></div></section>
 
 <section data-panel="metrics" hidden><h2>📊 Metrics — federation standup</h2>
 <p class="muted">Short version plus links. Read-only; each tool keeps its domain.</p>
@@ -142,12 +138,7 @@ ${x.count?`<div class="big">${esc(x.count)}</div>`:""}
 ${x.flag?`<span class="badge">${esc(x.flag)}</span>`:""}
 ${x.state?`<span class="badge">${esc(x.state)}</span>`:""}
 ${x.source?`<p class="muted">${esc(x.source)}</p>`:""}</article>`;
-document.getElementById("launch-grid").innerHTML=DATA.launch.map(card).join("");
-document.getElementById("optional-grid").innerHTML=DATA.optional.map(card).join("");
 document.getElementById("metric-grid").innerHTML=DATA.metrics.map(card).join("");
-
-document.getElementById("optional-tools").onchange=e=>{
- document.getElementById("optional-grid").hidden=!e.target.checked;};
 async function registryCounts(){
   try{
     const dbs=await indexedDB.databases();
@@ -413,6 +404,19 @@ if(gkOld&&mount&&!mount.contains(gkOld))mount.appendChild(gkOld);
     const script=document.createElement('script');
     script.src=projectsBase+src;script.onload=resolve;script.onerror=reject;
     document.body.appendChild(script);
+  });
+  // Launchpad is likewise a clean read-only module over Forge Releases.
+  const launchpadBase=location.pathname.includes('/dashboard/')?'../launchpad/':'launchpad/';
+  const launchpadCss=document.createElement('link');
+  launchpadCss.rel='stylesheet';launchpadCss.href=launchpadBase+'launchpad.css';document.head.appendChild(launchpadCss);
+  const loadLaunchpad=src=>new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.src=launchpadBase+src;script.onload=resolve;script.onerror=reject;
+    document.body.appendChild(script);
+  });
+  loadLaunchpad('launchpad-data.js').then(()=>loadLaunchpad('launchpad.js')).catch(()=>{
+    const mount=document.getElementById('dashboard-launchpad');
+    if(mount)mount.innerHTML='<h2>Launchpad</h2><p class="muted">Launchpad module could not load. Nothing was written.</p>';
   });
   loadProject('projects-data.js').then(()=>loadProject('projects.js')).catch(()=>{
     const mount=document.getElementById('dashboard-projects');
