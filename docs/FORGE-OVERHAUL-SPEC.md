@@ -86,6 +86,9 @@ canonical identity. Dashboard standup on that base bakes in the mess.
   no picture means no Gallery profile yet. Blank profile image = the
   blank spiderweb Forge already uses on character cards with no cover —
   theme-consistent "no Gallery profile" marker.
+- **Registry records carry explicit `type`** (character/scenario/bio/…):
+  same name across types is normal (Scenario + Initial Message + Bio),
+  never a duplicate. Learned Dec 29 from Iron Man: Howl at the Moon.
 - **Identity ID = slug** from name, collision suffix. Assume people will
   use it; human-readable in receipts/logs.
 - **Relationship activation default = archive.** Great future feature;
