@@ -1,0 +1,183 @@
+(() => {
+  const mount=document.getElementById('settings-root'); if(!mount)return;
+  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const load=(k,f)=>{try{return JSON.parse(localStorage.getItem(k)||JSON.stringify(f))}catch(e){return f}};
+  const save=(k,v)=>localStorage.setItem(k,JSON.stringify(v));
+  const TOOLS=['Forge','Workbench','Gallery','Composer','Writer'];
+  const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  let notice='';
+  const hash=async s=>{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));
+    return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');};
+  const secretGen=()=>{const a=new Uint8Array(24);crypto.getRandomValues(a);
+    return 'anansi_'+btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+  function render(){
+    const pool=load('anansi-llm-pool',[]), guests=load('anansi-guest-keys',[]),
+      root=localStorage.getItem('anansi-document-root')||'',
+      sched=load('anansi-release-schedule',{days:[4],autoPublic:true});
+    mount.innerHTML=`<h2>⚙ Settings</h2>
+    <p class="muted">You own the studio. You issue the keys. Even the studio doesn't keep a readable copy.</p>
+    ${notice?`<p class="metrics-note">${esc(notice)}</p>`:''}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px">
+    <div class="card"><h3>📁 Document Root</h3>
+      <p>Your files will all be stored here. Creates <strong>AnansiCreationStudio</strong> with a folder per tool.</p>
+      <p id="docRootName">${root?esc(root)+'/AnansiCreationStudio':'Not set'}</p>
+      <button id="docRootPick">Choose folder…</button></div>
+    <div class="card"><h3>🗓 Release Schedule</h3>
+      <p class="muted">Your release days. Scheduled date reaching makes a Release Public when auto-Public is on.</p>
+      <p>${DAYS.map((d,i)=>`<label style="margin-right:8px"><input type="checkbox" data-day="${i}" ${sched.days.includes(i)?'checked':''}> ${d}</label>`).join('')}</p>
+      <label><input type="checkbox" id="schedAuto" ${sched.autoPublic?'checked':''}> Auto-Public on scheduled date</label></div>
+    <div class="card"><h3>🤖 LLM API (Text Chat)</h3>
+      <p class="muted">Enter models once. Tick which tools may pick from each. Keys stay isolated here — tools borrow access, never hold secrets.</p>
+      <div id="llmPool">${pool.length?pool.map((m,i)=>`<div class="card"><strong>${esc(m.source)}</strong> · ${esc(m.name)}${m.comment?' · '+esc(m.comment):''}
+        <div>${TOOLS.map(t=>`<label style="margin-right:10px"><input type="checkbox" data-llm-tool="${i}:${t}" ${(m.tools||[]).includes(t)?'checked':''}> ${t}</label>`).join('')}</div>
+        <button data-llm-edit="${i}">Edit</button> <button data-llm-del="${i}">Delete</button></div>`).join(''):'<p class="muted">No models registered. Pool starts empty — add your own.</p>'}</div>
+      <button id="llmAdd">+ Add model</button></div>
+    <div class="card"><h3>🎨 ComfyUI (Image &amp; Music Generation)</h3>
+      <p>ComfyUI runs on your computer and does the actual generating. The Studio talks to it through small courier programs so guest keys can borrow your GPU without touching ComfyUI directly.</p>
+      <ul><li>Gallery courier · port 8765</li><li>Booth courier · port 8766</li><li>Transport courier · port 8767</li></ul>
+      <p><strong>WARNING:</strong> Only run commands you are personally comfortable with.</p>
+      <button id="psUnlock">Click here to unlock the PowerShell command to be copied</button>
+      <pre id="psCmd" hidden># Gallery courier (8765)
+$env:ANANSI_COURIER_HOST="0.0.0.0"; node courier/server.js --serve-gallery --adapter comfy
+# Booth courier (8766)
+node booth/server.js
+# Transport courier (8767)
+node transport/server.js</pre></div>
+    <div class="card"><h3>🔑 Guest Keys</h3>
+      <p class="muted">Let someone borrow your computer's generation power for a limited time. Copy-once secrets, hash-only storage. Library Sharing: Coming Soon.</p>
+      <p><label>Guest Label <input id="gkLabel" placeholder="Who is this for?" autocomplete="off"></label></p>
+      <fieldset><legend>Engine Permissions</legend>
+        <label><input type="radio" name="gkEngine" value="image.generate"> Gallery · Krea</label>
+        <label><input type="radio" name="gkEngine" value="song.generate"> Composer · ACE</label>
+        <label><input type="radio" name="gkEngine" value="both" checked> Both</label></fieldset>
+      <fieldset><legend>Expires</legend>
+        ${[[1,'1 hour'],[24,'24 hours'],[72,'3 days'],[168,'7 days']].map(([v,l])=>`<label><input type="radio" name="gkExp" value="${v}" ${v===24?'checked':''}> ${l}</label>`).join(' ')}</fieldset>
+      <fieldset><legend>Work Limit</legend>
+        <label><input type="radio" name="gkWork" value="jobs" checked> <input id="gkJobs" type="number" value="10" min="1" style="width:70px"> Jobs</label>
+        <label><input type="radio" name="gkWork" value="unlimited"> Unlimited</label></fieldset>
+      <div class="card"><strong>Permission preview</strong><p id="gkPreview"></p></div>
+      <p><button id="gkCreate">🔑 Create guest key</button>
+      <button id="gkExport">⬇ Export Transport guest store</button></p>
+      <p id="gkSecret"></p>
+      <div>${guests.length?guests.map((g,i)=>`<div class="card"><strong>${esc(g.username)}</strong> · ${esc((g.scopes||[]).join(', '))}
+        · expires ${new Date(g.expiresAt).toLocaleDateString()} · used ${g.usedJobs||0}/${g.allowance??'∞'}
+        ${g.revoked?'· <strong>Revoked</strong>':new Date(g.expiresAt)<new Date()?'· <strong>Expired</strong>':'· Active'}
+        <br><button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button></div>`).join(''):'<p class="muted">No guest keys yet.</p>'}</div></div>
+    <div class="card"><h3>💾 Backup / Exports</h3>
+      <p>Slim backup of Studio settings, per-tool exports live in each tool. API keys and guest secrets are never included.</p>
+      <button id="bkNow">⬇ Export settings backup (.json)</button>
+      <p><label>Restore preview <input type="file" id="bkRestore" accept=".json"></label></p>
+      <p id="bkStatus" class="muted"></p></div>
+    <div class="card" style="border-color:#e86a6a"><h3>⚠ Danger Zone</h3>
+      <p>Reset any or all. Check boxes, read the warning, then type PURGE.</p>
+      <div id="dzBoxes">${['Guest keys','LLM model pool','Document root setting','Release schedule'].map((x,i)=>
+        `<label style="display:block"><input type="checkbox" data-dz="${i}"> ${x}</label>`).join('')}</div>
+      <p id="dzWarn" class="muted">Nothing selected.</p>
+      <button id="dzOkay" disabled>Okay</button>
+      <div id="dzConfirm" hidden><p id="dzRepeat"></p>
+      <input id="dzType" placeholder="Type PURGE" autocomplete="off"> <button id="dzPurge">Purge</button></div>
+      <p id="dzStatus"></p></div>
+    </div>`;
+    wire(pool,guests,sched);
+  }
+  function wire(pool,guests,sched){
+    const $=id=>document.getElementById(id);
+    $('docRootPick').onclick=async()=>{try{const h=await showDirectoryPicker();
+      const root=await h.getDirectoryHandle('AnansiCreationStudio',{create:true});
+      for(const t of ['AnansiForge','AnansiGallery','AnansiComposer','AnansiWriter','AnansiWorkbench'])
+        await root.getDirectoryHandle(t,{create:true});
+      localStorage.setItem('anansi-document-root',h.name);
+      notice=`Document Root set: ${h.name}/AnansiCreationStudio with per-tool folders.`;render();
+    }catch(e){if(e.name!=='AbortError'){notice='Folder pick failed: '+e.message;render();}}};
+    mount.querySelectorAll('[data-day]').forEach(c=>c.onchange=()=>{
+      sched.days=[...mount.querySelectorAll('[data-day]:checked')].map(x=>Number(x.dataset.day));
+      save('anansi-release-schedule',sched);});
+    $('schedAuto').onchange=e=>{sched.autoPublic=e.target.checked;save('anansi-release-schedule',sched);};
+    mount.querySelectorAll('[data-llm-tool]').forEach(cb=>cb.onchange=()=>{
+      const [i,t]=cb.dataset.llmTool.split(':');const set=new Set(pool[i].tools||[]);
+      cb.checked?set.add(t):set.delete(t);pool[i].tools=[...set];save('anansi-llm-pool',pool);});
+    mount.querySelectorAll('[data-llm-del]').forEach(b=>b.onclick=()=>{
+      if(!confirm('Delete model '+pool[b.dataset.llmDel].name+'?'))return;
+      pool.splice(b.dataset.llmDel,1);save('anansi-llm-pool',pool);render();});
+    mount.querySelectorAll('[data-llm-edit]').forEach(b=>b.onclick=()=>{
+      const m=pool[b.dataset.llmEdit];
+      const name=prompt('Model name',m.name);if(!name)return;
+      m.name=name;m.source=prompt('Source: Chutes, Local, or Omni',m.source)||m.source;
+      m.endpoint=prompt('Endpoint',m.endpoint||'')||m.endpoint;
+      m.comment=prompt('Comment',m.comment||'')||'';
+      save('anansi-llm-pool',pool);render();});
+    $('llmAdd').onclick=()=>{const name=prompt('Model name');if(!name)return;
+      const source=prompt('Source: Chutes, Local, or Omni','Chutes')||'Chutes';
+      const endpoint=prompt('Endpoint',source==='Local'?'http://localhost:11434':'')||'';
+      const apiKey=prompt('API key (stored only in Dashboard)')||'';
+      const comment=prompt('Comment (optional)')||'';
+      pool.push({name,source,endpoint,apiKey,comment,tools:[...TOOLS]});
+      save('anansi-llm-pool',pool);render();};
+    $('psUnlock').onclick=()=>{$('psCmd').hidden=!$('psCmd').hidden;};
+    const preview=()=>{const label=$('gkLabel').value||'(unnamed guest)';
+      const eng=mount.querySelector('[name=gkEngine]:checked').value;
+      const exp=mount.querySelector('[name=gkExp]:checked').value;
+      const work=mount.querySelector('[name=gkWork]:checked').value;
+      $('gkPreview').textContent=label+': '+
+        (eng!=='song.generate'?'✓ Image generation ':'○ Image generation ')+
+        (eng!=='image.generate'?'· ✓ Music generation':'· ○ Music generation')+
+        ' · Library sharing coming soon · Expires in '+exp+' hours · '+
+        (work==='unlimited'?'Unlimited jobs':'Up to '+$('gkJobs').value+' jobs');};
+    mount.addEventListener('input',preview);preview();
+    $('gkCreate').onclick=async()=>{const name=$('gkLabel').value.trim();
+      if(!name)return alert('Guest Label required');
+      const eng=mount.querySelector('[name=gkEngine]:checked').value;
+      const scopes=eng==='both'?['image.generate','song.generate']:[eng];
+      const hours=Number(mount.querySelector('[name=gkExp]:checked').value);
+      const unlimited=mount.querySelector('[name=gkWork]:checked').value==='unlimited';
+      const secret=secretGen();
+      guests.push({username:name,scopes,expiresAt:Date.now()+hours*3600000,
+        allowance:unlimited?null:Number($('gkJobs').value)||10,usedJobs:0,
+        secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false});
+      save('anansi-guest-keys',guests);
+      notice='';render();
+      $('gkSecret').innerHTML='Copy once for <strong>'+esc(name)+'</strong>: <code>'+secret+'</code> — never shown again.';};
+    $('gkExport').onclick=()=>{const data={guests:guests.map(g=>({username:g.username,scopes:g.scopes,
+      expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
+      usage:{jobs:g.usedJobs||0},secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))};
+      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      a.download='transport-guests.json';a.click();URL.revokeObjectURL(a.href);};
+    mount.querySelectorAll('[data-gk-regen]').forEach(b=>b.onclick=async()=>{
+      if(prompt('Type REGENERATE')!=='REGENERATE')return;
+      const g=guests[b.dataset.gkRegen];const secret=secretGen();
+      g.secretHash=await hash(secret);g.fingerprint=g.secretHash.slice(0,8);g.revoked=false;
+      save('anansi-guest-keys',guests);render();
+      $('gkSecret').innerHTML='Copy once for <strong>'+esc(g.username)+'</strong>: <code>'+secret+'</code> — never shown again.';});
+    mount.querySelectorAll('[data-gk-revoke]').forEach(b=>b.onclick=()=>{
+      if(prompt('Type REVOKE')!=='REVOKE')return;
+      guests[b.dataset.gkRevoke].revoked=true;save('anansi-guest-keys',guests);render();});
+    $('bkNow').onclick=()=>{const data={exportedAt:new Date().toISOString(),
+      documentRoot:localStorage.getItem('anansi-document-root'),
+      releaseSchedule:load('anansi-release-schedule',null),
+      llmPool:pool.map(m=>({...m,apiKey:undefined}))};
+      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      a.download='anansi-settings-backup.json';a.click();URL.revokeObjectURL(a.href);};
+    $('bkRestore').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+      try{const data=JSON.parse(await f.text());
+        $('bkStatus').textContent='Restore preview: exported '+(data.exportedAt||'unknown')+
+          ' · documentRoot '+(data.documentRoot||'none')+' · models '+((data.llmPool||[]).length)+
+          ' · release days '+JSON.stringify(data.releaseSchedule?.days||[])+
+          '. Preview only — nothing restored. Confirm restore in chat before applying.';
+      }catch(err){$('bkStatus').textContent='Could not read backup: '+err.message;}};
+    const dzItems=['Guest keys','LLM model pool','Document root setting','Release schedule'];
+    const sel=()=>[...mount.querySelectorAll('[data-dz]:checked')].map(c=>dzItems[c.dataset.dz]);
+    $('dzBoxes').onchange=()=>{const s=sel();
+      $('dzWarn').textContent=s.length?'⚠ You are about to delete: '+s.join(', ')+'. This cannot be undone.':'Nothing selected.';
+      $('dzOkay').disabled=!s.length;};
+    $('dzOkay').onclick=()=>{$('dzConfirm').hidden=false;
+      $('dzRepeat').textContent='⚠ Final warning. You are deleting: '+sel().join(', ')+'. Type PURGE to confirm.';};
+    $('dzPurge').onclick=()=>{if($('dzType').value!=='PURGE'){$('dzStatus').textContent='Type PURGE exactly.';return;}
+      const s=sel();
+      if(s.includes('Guest keys'))localStorage.removeItem('anansi-guest-keys');
+      if(s.includes('LLM model pool'))localStorage.removeItem('anansi-llm-pool');
+      if(s.includes('Document root setting'))localStorage.removeItem('anansi-document-root');
+      if(s.includes('Release schedule'))localStorage.removeItem('anansi-release-schedule');
+      notice='Purged: '+s.join(', ')+'.';render();};
+  }
+  render();
+})();

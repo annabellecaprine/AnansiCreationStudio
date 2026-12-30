@@ -104,13 +104,6 @@ footer.standing a:hover{background:#e8a33d;color:#17141f}
 
 <section data-panel="metrics" hidden><div id="dashboard-metrics" aria-live="polite"><h2>Metrics</h2><p class="muted">Loading canonical Metrics…</p></div></section>
 <section data-panel="utilities" hidden><div id="dashboard-utilities" aria-live="polite"><h2>Utilities</h2><p class="muted">Running read-only audit…</p></div></section>
-<section class="card" style="margin-top:16px"><h2>🔑 Guest keys</h2>
-<p class="muted">Copy-once secrets, hash-only storage. You own the studio; even the studio doesn't keep a readable copy.</p>
-<p><input id="gkName" placeholder="Guest username" autocomplete="off" data-lpignore="true">
-<select id="gkScope"><option value="image.generate">🖼 image.generate</option><option value="song.generate">🎵 song.generate</option></select>
-<input id="gkDays" type="number" value="7" min="1" style="width:70px"> days
-<button id="gkCreate">🔑 Create guest key</button></p>
-<p><button id="gkExport">⬇ Export Transport guest store</button> <span class="muted">hash-only, for Transport courier ANANSI_TRANSPORT_STORE</span></p><p id="gkSecret"></p><div id="gkList"></div></section>
 </main><footer id="workspace-footer" hidden></footer>
 <script>
 const DATA={
@@ -157,74 +150,7 @@ async function registryCounts(){
 }
 registryCounts();
 
-const GK_KEY="anansi-guest-keys";
-const gkLoad=()=>{try{return JSON.parse(localStorage.getItem(GK_KEY)||"[]")}catch(e){return[]}};
-const gkSave=v=>localStorage.setItem(GK_KEY,JSON.stringify(v));
-async function gkHash(s){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("");}
-function gkSecretGen(){const a=new Uint8Array(24);crypto.getRandomValues(a);return "anansi_"+btoa(String.fromCharCode(...a)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");}
-function gkRender(){const el=document.getElementById("gkList");if(!el)return;const list=gkLoad();
- el.innerHTML=list.length?list.map((g,i)=>"<div class=\"card\"><strong>"+esc(g.username)+"</strong> · "+esc(g.scopes.join(", "))+" · expires "+new Date(g.expiresAt).toLocaleDateString()+" · used "+g.usedJobs+"/"+g.allowance+" · fingerprint "+g.fingerprint+(g.revoked?" · ⛔ revoked":"")+" <button data-gk-regen=\""+i+"\">↻ Regenerate</button> <button data-gk-revoke=\""+i+"\">⛔ Revoke</button></div>").join(""):"<p class=\"muted\">No guests yet. Minimum permissions by default.</p>";
- el.querySelectorAll("[data-gk-regen]").forEach(b=>b.onclick=async()=>{if(prompt("Type REGENERATE")!=="REGENERATE")return;const list=gkLoad();const g=list[+b.dataset.gkRegen];const secret=gkSecretGen();g.secretHash=await gkHash(secret);g.fingerprint=g.secretHash.slice(0,8);g.revoked=false;gkSave(list);document.getElementById("gkSecret").innerHTML="Copy once for <strong>"+esc(g.username)+"</strong>: <code>"+secret+"</code>";gkRender();});
- el.querySelectorAll("[data-gk-revoke]").forEach(b=>b.onclick=()=>{if(prompt("Type REVOKE")!=="REVOKE")return;const list=gkLoad();list[+b.dataset.gkRevoke].revoked=true;gkSave(list);gkRender();});}
-document.getElementById("gkCreate")?.addEventListener("click",async()=>{
- const name=document.getElementById("gkName").value.trim();if(!name)return alert("Guest username required");
- const secret=gkSecretGen();const hash=await gkHash(secret);
- const list=gkLoad();list.push({username:name,scopes:[document.getElementById("gkScope").value],expiresAt:Date.now()+ (+document.getElementById("gkDays").value||7)*86400000,allowance:50,usedJobs:0,secretHash:hash,fingerprint:hash.slice(0,8),revoked:false});
- gkSave(list);document.getElementById("gkSecret").innerHTML="Copy once for <strong>"+esc(name)+"</strong>: <code>"+secret+"</code> — never shown again.";
- gkRender();});
-gkRender();
-document.getElementById("gkExport")?.addEventListener("click",()=>{
- const guests=gkLoad().map(g=>({username:g.username,scopes:g.scopes,expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},usage:{jobs:g.usedJobs},secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:g.revoked}));
- const blob=new Blob([JSON.stringify({guests},null,2)],{type:"application/json"});
- const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="transport-guests.json";a.click();});
-
-</script><section style="max-width:720px;margin:18px auto;padding:16px;border:1px solid #3d3552;border-radius:14px;background:#221d30">
-<h2>🤖 LLM settings (shared, local only)</h2>
-<p>One place for every Studio tool. Stored in this browser only, never exported.</p>
-<label>Endpoint <input id="llmEndpoint" autocomplete="off" style="width:100%" placeholder="http://localhost:11434/v1/chat/completions"></label>
-<label>Model <input id="llmModel" autocomplete="off" style="width:100%" placeholder="qwen3"></label>
-<label>API key <input id="llmKey" autocomplete="new-password" data-lpignore="true" style="width:100%"></label>
-<p><button id="llmSave">💾 Save LLM settings</button> <span id="llmStatus"></span></p></section>
-<script>(function(){var c={};try{c=JSON.parse(localStorage.getItem("anansi-llm-settings")||"{}")}catch(e){}
-llmEndpoint.value=c.endpoint||"";llmModel.value=c.model||"";llmKey.value=c.apiKey||"";
-llmSave.onclick=function(){localStorage.setItem("anansi-llm-settings",JSON.stringify({endpoint:llmEndpoint.value.trim(),model:llmModel.value.trim(),apiKey:llmKey.value.trim()}));llmStatus.textContent="✓ saved locally";};})();</script><section id="settings-page" hidden>
-<h2>⚙ Settings</h2>
-<div class="card"><h3>📁 Document Root</h3><p>Your files will all be stored here. This will create a folder named <strong>AnansiCreationStudio</strong> in this directory. Each Federation platform will have its own document root within this folder.</p><p><button id="docRootPick">Choose folder</button> <span id="docRootName" class="muted">not set</span></p></div>
-<div class="card"><h3>🤖 LLM API (Text Chat)</h3><p class="muted">Enter your text-chat models once. Tick which tools may pick from each. Keys stay isolated here in Dashboard — tools borrow access, never hold secrets. Each tool picks its roles in its own menu.</p><div id="llmPool"></div><p><button id="llmAdd">+ Add model</button></p></div>
-<div class="card"><h3>🎨 ComfyUI (Image &amp; Music Generation)</h3><p>ComfyUI runs on your computer and does the actual generating. The Studio talks to it through small courier programs so guest keys can borrow your GPU safely — guests never touch ComfyUI directly.</p><ol><li>Install ComfyUI and your models (Krea for images, ACE-Step for music).</li><li>Start ComfyUI locally.</li><li>Start the Gallery courier (port 8765) and Booth courier (port 8766).</li><li>Start Transport (port 8767) — this is the front door guest keys use.</li><li>Create a guest key below and export the guest store for Transport.</li></ol><p class="muted">Endpoints are local to your computer. Nothing here is sent anywhere else.</p></div>
-<div class="card"><h3>🔑 Guest Keys</h3><p class="muted">Let someone borrow your computer's generation power for a limited time. Library Sharing: Coming Soon.</p><div id="gkMount"></div></div>
-<div class="card"><h3>💾 Backup / Exports</h3><p>Slim backup of the whole Studio, per-tool exports, restore from backup. API keys and guest secrets are never included.</p><p><label><input type="checkbox" id="bkHistory"> Include history sidecars</label> <label><input type="checkbox" id="bkGzip" checked> Gzip</label></p><p><button id="bkNow">⬇ Slim backup now</button> <button id="bkRestore">Restore…</button></p><p id="bkStatus" class="muted"></p></div>
-<div class="card" style="border-color:#e86a6a"><h3>⚠ Danger Zone</h3><p>Reset any or all. Check boxes, read the warning, then type PURGE.</p><div id="dzBoxes"></div><p id="dzWarn" class="muted">Nothing selected.</p><p><button id="dzOkay" disabled>Okay</button></p><div id="dzConfirm" hidden><p id="dzRepeat"></p><p><input id="dzType" placeholder="Type PURGE" autocomplete="off"> <button id="dzPurge">Purge</button></p></div><p id="dzStatus" class="muted"></p></div>
-</section>
-<script>
-(function(){
-const TOOLS=['Forge','Workbench','Gallery','Composer','Writer'];
-const KEY='anansi-llm-pool';
-function load(){try{return JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){return[]}}
-function save(m){localStorage.setItem(KEY,JSON.stringify(m))}
-function render(){
- const pool=document.getElementById('llmPool'); if(!pool)return;
- const models=load();
- pool.innerHTML=models.length?models.map((m,i)=>'<div class="card"><strong>'+m.source+'</strong> · '+m.name+'<div>'+TOOLS.map(t=>'<label style="margin-right:10px"><input type="checkbox" data-llm-tool="'+i+':'+t+'" '+(m.tools.includes(t)?'checked':'')+'> '+t+'</label>').join('')+'</div><p class="muted">'+m.endpoint+' · key '+(m.apiKey?'•••• set':'not set')+'</p></div>').join(''):'<p class="muted">No models yet. Chutes and Local recommended; Omni/custom endpoint available.</p>';
- pool.querySelectorAll('[data-llm-tool]').forEach(cb=>cb.onchange=()=>{const [i,t]=cb.dataset.llmTool.split(':');const ms=load();const set=new Set(ms[i].tools);cb.checked?set.add(t):set.delete(t);ms[i].tools=[...set];save(ms);});
-}
-const add=document.getElementById('llmAdd');
-if(add)add.onclick=()=>{const name=prompt('Model name');if(!name)return;const source=prompt('Source: Chutes, Local, or Omni','Chutes');const endpoint=prompt('Endpoint',source==='Local'?'http://localhost:11434':'https://llm.chutes.ai/v1');const apiKey=prompt('API key (stored only here)','')||'';const ms=load();ms.push({name,source,endpoint,apiKey,tools:[]});save(ms);render();};
-render();
-const pick=document.getElementById('docRootPick');
-if(pick)pick.onclick=async()=>{try{const h=await showDirectoryPicker();localStorage.setItem('anansi-document-root',h.name);document.getElementById('docRootName').textContent=h.name+'/AnansiCreationStudio';}catch(e){}};
-const dzItems=['Guest keys','LLM model pool','Document root setting','Dashboard layout'];
-const dz=document.getElementById('dzBoxes');
-if(dz){dz.innerHTML=dzItems.map((x,i)=>'<label style="display:block"><input type="checkbox" data-dz="'+i+'"> '+x+'</label>').join('');
-const warn=document.getElementById('dzWarn'),okay=document.getElementById('dzOkay');
-function sel(){return [...dz.querySelectorAll('[data-dz]:checked')].map(c=>dzItems[c.dataset.dz])}
-dz.onchange=()=>{const s=sel();warn.textContent=s.length?'⚠ You are about to delete: '+s.join(', ')+'. This cannot be undone.':'Nothing selected.';okay.disabled=!s.length;};
-okay.onclick=()=>{document.getElementById('dzConfirm').hidden=false;document.getElementById('dzRepeat').textContent='⚠ Final warning. You are deleting: '+sel().join(', ')+'. Type PURGE to confirm.';};
-document.getElementById('dzPurge').onclick=()=>{if(document.getElementById('dzType').value!=='PURGE'){document.getElementById('dzStatus').textContent='Type PURGE exactly.';return;}const s=sel();if(s.includes('Guest keys'))localStorage.removeItem('anansi-guest-keys');if(s.includes('LLM model pool'))localStorage.removeItem(KEY);if(s.includes('Document root setting'))localStorage.removeItem('anansi-document-root');document.getElementById('dzStatus').textContent='✓ Purged: '+s.join(', ');render();};}
-const bk=document.getElementById('bkNow');
-if(bk)bk.onclick=()=>{const data={exportedAt:new Date().toISOString(),documentRoot:localStorage.getItem('anansi-document-root'),llmPool:load().map(m=>({...m,apiKey:undefined}))};const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='anansi-studio-settings-backup.json';a.click();document.getElementById('bkStatus').textContent='✓ Settings backup downloaded. Keys never included.';};
-})();
-</script><footer class="standing"><a href="https://docs.google.com/forms/d/e/1FAIpQLSc7d3BIiCrfhPvGaeMfUmBKrV-xNJ4Z_PkkhEv_c6QXgVNHQA/viewform">Contact</a><a href="https://ko-fi.com/fechin">Support Us</a></footer><script>
+</script><section id="settings-page" hidden><div id="settings-root"><h2>⚙ Settings</h2><p class="muted">Loading Settings…</p></div></section><footer class="standing"><a href="https://docs.google.com/forms/d/e/1FAIpQLSc7d3BIiCrfhPvGaeMfUmBKrV-xNJ4Z_PkkhEv_c6QXgVNHQA/viewform">Contact</a><a href="https://ko-fi.com/fechin">Support Us</a></footer><script>
 (function(){
  const splash=document.getElementById('splash');
  const header=document.querySelector('header');
@@ -300,87 +226,6 @@ if(bk)bk.onclick=()=>{const data={exportedAt:new Date().toISOString(),documentRo
 })();
 </script><script>
 (function(){
-// Expanded Guest Keys fields injected into mount
-const mount=document.getElementById('gkMount');
-if(mount&&!document.getElementById('gkExpanded')){
- const d=document.createElement('div');d.id='gkExpanded';
- d.innerHTML=`<p><label>Guest Label <input id="gkLabel" placeholder="Who is this for?"></label></p>
- <fieldset><legend>Engine Permissions</legend>
- <label><input type="radio" name="gkEngine" value="image.generate"> Gallery · Krea generation</label>
- <label><input type="radio" name="gkEngine" value="song.generate"> Composer · ACE generation</label>
- <label><input type="radio" name="gkEngine" value="both" checked> Both</label></fieldset>
- <fieldset><legend>Library Permissions</legend><p class="muted">Library Sharing: Coming Soon</p></fieldset>
- <fieldset><legend>Expires</legend>
- <label><input type="radio" name="gkExp" value="1"> 1 hour</label>
- <label><input type="radio" name="gkExp" value="24" checked> 24 hours</label>
- <label><input type="radio" name="gkExp" value="72"> 3 days</label>
- <label><input type="radio" name="gkExp" value="168"> 7 days</label></fieldset>
- <fieldset><legend>Work Limit</legend>
- <label><input type="radio" name="gkWork" value="jobs" checked> <input id="gkJobs" type="number" value="10" min="1" style="width:70px"> Jobs</label>
- <label><input type="radio" name="gkWork" value="unlimited"> Unlimited</label></fieldset>
- <div class="card"><strong>Permission preview — look at everything you are about to give access to</strong><p id="gkPreview"></p></div>`;
- mount.prepend(d);
- function preview(){
-  const label=document.getElementById('gkLabel').value||'(unnamed guest)';
-  const eng=document.querySelector('[name=gkEngine]:checked').value;
-  const exp=document.querySelector('[name=gkExp]:checked').value;
-  const work=document.querySelector('[name=gkWork]:checked').value;
-  const jobs=document.getElementById('gkJobs').value;
-  document.getElementById('gkPreview').textContent=
-   label+': '+(eng==='both'||eng==='image.generate'?'✓ Image generation ':'○ Image generation ')+
-   (eng==='both'||eng==='song.generate'?'· ✓ Music generation':'· ○ Music generation')+
-   ' · Library sharing coming soon · Expires in '+exp+' hours · '+
-   (work==='unlimited'?'Unlimited jobs':'Up to '+jobs+' jobs');
- }
- d.addEventListener('input',preview);preview();
-}
-// ComfyUI PowerShell unlock
-document.querySelectorAll('#settings-page .card').forEach(card=>{
- if(card.textContent.includes('ComfyUI')&&!card.querySelector('.ps-unlock')){
-  const b=document.createElement('button');b.className='ps-unlock';
-  b.textContent='Click here to unlock the PowerShell Command to be copied that does this';
-  const warn=document.createElement('p');warn.innerHTML='<strong>WARNING:</strong> Only run commands you are personally comfortable with.';
-  const pre=document.createElement('pre');pre.hidden=true;
-  pre.textContent='# Gallery courier (8765)\n$env:ANANSI_COURIER_HOST="0.0.0.0"; $env:ANANSI_COURIER_TOKEN="choose-a-real-token"; node courier/server.js --serve-gallery --adapter comfy\n# Booth courier (8766) - new terminal\n$env:ANANSI_BOOTH_ADAPTER="comfy"; node booth/courier.js\n# Transport front door (8767) - new terminal\nnode transport/courier.js';
-  b.onclick=()=>{pre.hidden=!pre.hidden;};
-  card.append(warn,b,pre);
- }
-});
-})();
-</script><script>
-(function(){
-// LLM accordion + comment line: wrap pool in details, add comment prompt on add
-const pool=document.getElementById('llmPool');
-if(pool&&!document.getElementById('llmAccordion')){
- const det=document.createElement('details');det.id='llmAccordion';det.open=true;
- const sum=document.createElement('summary');sum.textContent='Registered models';
- det.appendChild(sum);pool.parentNode.insertBefore(det,pool);det.appendChild(pool);
-}
-})();
-</script><script>
-(function(){
-const cards=[...document.querySelectorAll('#settings-page > .card')];
-const root=cards.find(c=>c.textContent.includes('Document Root'));
-const bk=cards.find(c=>c.textContent.includes('Backup / Exports'));
-if(root&&bk&&!document.getElementById('rootBkRow')){
- const row=document.createElement('div');row.id='rootBkRow';
- row.style.cssText='display:grid;grid-template-columns:1fr 1fr;gap:12px;max-width:1100px;margin:0 auto';
- root.parentNode.insertBefore(row,root);row.append(root,bk);
-}
-})();
-</script><script>
-(function(){
-// Remove old duplicate sections: single-model LLM box, old guest manager outside Settings
-document.querySelectorAll('section').forEach(sec=>{
- if(sec.id==='settings-page')return;
- if(sec.textContent.includes('LLM settings (shared, local only)'))sec.remove();
-});
-const gkOld=document.querySelector('main section:has(#gkList)');
-const mount=document.getElementById('gkMount');
-if(gkOld&&mount&&!mount.contains(gkOld))mount.appendChild(gkOld);
-})();
-</script><script>
-(function(){
   // Stories is a clean module. Resolve it from both entry points:
   // / (Studio root or Pages project root) and /dashboard/.
   const base=location.pathname.includes('/dashboard/')?'../stories/':'stories/';
@@ -427,6 +272,9 @@ if(gkOld&&mount&&!mount.contains(gkOld))mount.appendChild(gkOld);
   const utilitiesBase=location.pathname.includes('/dashboard/')?'../utilities/':'utilities/';
   const utilitiesScript=document.createElement('script');
   utilitiesScript.src=utilitiesBase+'utilities.js';document.body.appendChild(utilitiesScript);
+  const settingsBase=location.pathname.includes('/dashboard/')?'../settings/':'settings/';
+  const settingsScript=document.createElement('script');
+  settingsScript.src=settingsBase+'settings.js';document.body.appendChild(settingsScript);
   loadProject('projects-data.js').then(()=>loadProject('projects.js')).catch(()=>{
     const mount=document.getElementById('dashboard-projects');
     if(mount)mount.innerHTML='<h2>Projects</h2><p class="muted">Projects module could not load. Nothing was written.</p>';
