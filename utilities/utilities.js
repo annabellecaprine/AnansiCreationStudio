@@ -16,8 +16,11 @@
     const stubs=records.filter(r=>r.assetType==='stub');
     const compIds=new Set(components.map(c=>c.id));
     const missingUrls=releases.filter(r=>r.status!=='Archived'&&['Private','Pre-Release','Public','Unlisted'].includes(r.visibility)&&!r.janitorUrl);
-    const orphanStoryAssets=stories.flatMap(s=>(s.linkedVaultIds||[]).filter(id=>!compIds.has(id)).map(id=>({story:s.name,id})));
-    const orphanProjectParts=projects.flatMap(p=>(p.parts||p.componentIds||[]).map(x=>typeof x==='string'?x:x.componentId||x.id).filter(id=>id&&!compIds.has(id)).map(id=>({project:p.name,id})));
+    const orphanStoryAssets=stories.flatMap(s=>(s.linkedVaultIds||[]).filter(id=>!compIds.has(id)).map(id=>({story:s.name,storyId:s.id,id})));
+    const orphanProjectParts=projects.flatMap(p=>{const ids=new Set([...(p.componentIds||[]),
+      ...(Array.isArray(p.parts)?p.parts.map(x=>typeof x==='string'?x:x.componentId||x.id):[]),
+      ...Object.keys(p.mappings||{}),...Object.keys(p.contentOverrides||{}),...Object.keys(p.tweaks||{})]);
+      return [...ids].filter(id=>id&&!compIds.has(id)).map(id=>({project:p.name,projectId:p.id,id}));});
     const names={};identities.forEach(i=>{const k=String(i.name||'').trim().toLowerCase();if(k)(names[k]=names[k]||[]).push(i);});
     const duplicateIdentities=Object.entries(names).filter(([,v])=>v.length>1).map(([name,v])=>({name,count:v.length}));
     const failedPulls=records.filter(r=>r.assetType==='metric-snapshot'&&r.status==='failed');
@@ -31,7 +34,7 @@
         snapshots:snapshots.length,timelineNotes:notes.length,legacyOrgs:legacyOrgs.length,byCategory},
       health:{missingUrls:missingUrls.map(r=>({name:r.name,visibility:r.visibility})),
         orphanStoryAssets,orphanProjectParts,duplicateIdentities,
-        failedPulls:failedPulls.map(r=>({releaseId:r.releaseId,capturedAt:r.capturedAt,error:r.error}))}};
+        failedPulls:failedPulls.map(r=>({releaseId:r.releaseId,release:(releases.find(x=>x.id===r.releaseId)||{}).name||r.releaseId,publishUrl:r.publishUrl||'',capturedAt:r.capturedAt,error:r.error}))}};
   }
   function list(title,items,renderItem){return `<div class="metrics-card"><h3>${title} (${items.length})</h3>${items.length?`<ul>${items.slice(0,50).map(i=>`<li>${renderItem(i)}</li>`).join('')}</ul>${items.length>50?`<p class="muted">…and ${items.length-50} more in exported report.</p>`:''}`:'<p>✓ None found.</p>'}</div>`;}
   function render(){const c=report.counts,h=report.health;
@@ -55,7 +58,7 @@
       <p class="muted">Additive only: create missing identity records (slug+UUID), no auto-merge, duplicates untouched.</p>
       <button data-act="seed-identities">Create missing identities</button></div>
       ${list('⚠ Duplicate identity names',h.duplicateIdentities,i=>`${esc(i.name)} ×${i.count}`)}
-      ${list('⚠ Failed Metrics pulls',h.failedPulls,i=>`${esc(i.capturedAt)} · ${esc(i.error||'')}`)}
+      ${list('⚠ Failed Metrics pulls',h.failedPulls,i=>`${esc(i.release)} · ${esc(i.capturedAt)} · ${esc(i.error||'')}${i.publishUrl?' · '+esc(i.publishUrl):''}`)}
       <div class="metrics-card"><h3>Migration one-cycle (held)</h3><p>Covers out of Forge · legacy orgs · old metrics reference export.</p><p class="muted">Kept until stability cycle completes, then curated tightly or retired. No destructive action here yet.</p></div>
       <div class="metrics-card"><h3>Optional timers (off)</h3><p>Audit timer · Work timer</p><p class="muted">Off by default. Enable only on your word.</p></div>
     </div>`;
@@ -75,11 +78,12 @@
     const db=await openDb();let removed=0;
     try{const tx=db.transaction(['tracker_records','projects'],'readwrite');
       const done=new Promise((res,rej)=>{tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});
-      for(const item of storySel){const story=raw.records.find(r=>r.assetType==='story'&&r.name===item.story);
+      for(const item of storySel){const story=raw.records.find(r=>r.id===item.storyId);
         if(story){story.linkedVaultIds=(story.linkedVaultIds||[]).filter(id=>id!==item.id);tx.objectStore('tracker_records').put(story);removed++;}}
-      for(const item of projSel){const project=raw.projects.find(p=>p.name===item.project);
+      for(const item of projSel){const project=raw.projects.find(p=>p.id===item.projectId);
         if(project){if(Array.isArray(project.parts))project.parts=project.parts.filter(x=>(typeof x==='string'?x:x.componentId||x.id)!==item.id);
           if(Array.isArray(project.componentIds))project.componentIds=project.componentIds.filter(id=>id!==item.id);
+          for(const k of ['mappings','contentOverrides','tweaks'])if(project[k]&&typeof project[k]==='object')delete project[k][item.id];
           tx.objectStore('projects').put(project);removed++;}}
       await done;
     }finally{db.close();}
