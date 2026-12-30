@@ -115,9 +115,9 @@
           <h4>Lorebook</h4>
           ${lorebook ? `
             <div class="dp-item"><strong>${esc(project.lorebookState)}</strong></div>
-            <div class="dp-item">${lorebook.entryCount || 0} entries · ${esc(fmtDate(lorebook.exportedAt))}<br>#${esc(shortHash(lorebook.payloadHash))}</div>
-            <div class="dp-item">${esc((lorebook.cast || []).map(entry => entry.name).join(', ') || 'No cast recorded')}</div>
-            ${lorebook.note ? `<div class="dp-note">${esc(lorebook.note)}</div>` : ''}
+            <div class="dp-item">${lorebook.entryCount || 0} entr${lorebook.entryCount === 1 ? 'y' : 'ies'} · ${esc(fmtDate(lorebook.exportedAt))}<br>#${esc(shortHash(lorebook.payloadHash))}</div>
+            <div class="dp-item">${esc((lorebook.entries || lorebook.cast || []).map(entry => entry.name).join(', ') || 'No cast recorded')}</div>
+            ${(lorebook.janitorNote || lorebook.note) ? `<div class="dp-note">${esc(lorebook.janitorNote || lorebook.note)}</div>` : ''}
           ` : '<div class="dp-empty">Unknown legacy — no lorebook export receipt recorded. Export once in Forge to establish the baseline.</div>'}
         </div>
 

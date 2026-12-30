@@ -13,7 +13,7 @@
   background:#17131f; color:var(--ink); border:1px solid var(--violet);
   border-radius:999px; padding:.55rem .8rem; font:inherit;
 }
-.dp-tools input { min-width:min(280px,100%); }
+.dp-tools input { flex:1 1 280px; max-width:720px; }
 .dp-message { border:1px solid var(--dp-line); border-radius:14px; padding:1rem; background:var(--panel); }
 .dp-table-wrap { overflow:auto; border:1px solid var(--dp-line); border-radius:14px; background:rgba(23,19,31,.55); }
 .dp-table { border-collapse:collapse; min-width:1220px; width:100%; font-size:.9rem; }

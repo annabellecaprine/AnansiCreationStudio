@@ -37,6 +37,8 @@ const ui = fs.readFileSync('projects/projects.js', 'utf8');
 assert.match(ui, /readStore\('projects'\)/);
 assert.match(ui, /readStore\('project_receipts'\)/);
 assert.doesNotMatch(ui, /readwrite|store\.put|store\.delete/);
+assert.match(ui, /lorebook\.entries/);
+assert.match(ui, /lorebook\.janitorNote/);
 const html = fs.readFileSync('index.html', 'utf8');
 assert.match(html, /id="dashboard-projects"/);
 assert.match(html, /projects\/projects-data\.js|projects-data\.js/);
