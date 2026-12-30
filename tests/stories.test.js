@@ -151,3 +151,21 @@ assert(ui.includes('state.expandedStoryId = state.expandedStoryId === storyId ? 
   'pop-under Hub is an accordion: expanding one Story closes the previous');
 
 console.log('dashboard stories write checks ok');
+
+const spawned = Data.spawnRelease(
+  { id:'s9', name:'Birds of Prey', universe:'Batman', tags:['dc'], notes:'Pizza.',
+    linkedVaultIds:['a'], releaseIds:[], pipeline:{concept:true,bio:true,initialMessage:true} },
+  '', { id:'r9', now:'2026-12-30T12:00:00.000Z' });
+assert.equal(spawned.release.name, 'Birds of Prey (Release #1)');
+assert.equal(spawned.release.sourceStoryId, 's9');
+assert.equal(spawned.release.pipeline.staged, true);
+assert.equal(spawned.updatedStory.status, 'Promoted');
+assert.deepEqual(spawned.updatedStory.releaseIds, ['r9']);
+const brief = Data.storyBrief(
+  { id:'s9', name:'Birds of Prey', linkedVaultIds:['a'], pipeline:{concept:true} },
+  [spawned.release], [{ id:'a', name:'Oracle', category:'character', content:'Eyes everywhere.' }]);
+assert.match(brief, /Story Brief: Birds of Prey/);
+assert.match(brief, /Oracle/);
+assert.match(brief, /Spawned Releases \(1\)/);
+assert.doesNotMatch(ui, /parity arrives/);
+assert.match(ui, /dashboardStoryAction/);

@@ -352,6 +352,70 @@
   }
 
 
+  function spawnRelease(story, label, options = {}) {
+    const iterationLabel = String(label || '').trim() || `Release #${(story.releaseIds || []).length + 1}`;
+    const pipeline = defaultPipeline('release');
+    if (story.pipeline?.concept) pipeline.staged = true;
+    if (story.pipeline?.bio) pipeline.bio = true;
+    if (story.pipeline?.initialMessage) pipeline.initialMessage = true;
+    const release = prepareTrackerRecord({
+      assetType:'release', name:`${story.name} (${iterationLabel})`, iterationLabel,
+      universe:story.universe || '', project:story.project || '', priority:story.priority || null,
+      tags:[...(story.tags || [])],
+      notes:story.notes ? `Spawned from Story "${story.name}".\n\n${story.notes}` : `Spawned from Story "${story.name}".`,
+      pipeline, releaseSource:'story', sourceStoryId:story.id,
+      linkedVaultIds:[...(story.linkedVaultIds || [])], status:'Active', series:'standard'
+    }, options);
+    const updatedStory = prepareTrackerRecord({
+      ...story, status:'Promoted',
+      releaseIds:[...new Set([...(story.releaseIds || []), release.id])]
+    }, { now: options.now });
+    return { release, updatedStory };
+  }
+
+  function storyBrief(story, records, components, date = new Date()) {
+    const componentById = new Map((components || []).map(c=>[c.id,c]));
+    const linked = (story.linkedVaultIds || []).map(id=>componentById.get(id)).filter(Boolean);
+    const groups = [
+      ['👤 Characters', linked.filter(c=>c.category==='character')],
+      ['🎭 Scenarios', linked.filter(c=>c.category==='scenario')],
+      ['📋 Bios', linked.filter(c=>c.category==='bio')],
+      ['💬 Initial Messages', linked.filter(c=>c.category==='initial_message')],
+      ['🏢 Organizations', linked.filter(c=>['organization','institution','ensemble'].includes(c.category))]
+    ];
+    const releases = storyReleases(records, story);
+    let md = `# 📖 Story Brief: ${story.name}\n\n**Universe:** ${story.universe || 'None'}\n**Status:** ${story.status || 'Active'}\n**Priority:** ${story.priority || 'Unassigned'}\n`;
+    if (story.project) md += `**Project / Group:** ${story.project}\n`;
+    if (story.tags?.length) md += `**Tags:** ${story.tags.join(', ')}\n`;
+    md += `**Readiness Score:** ${Math.round(readiness(story)*100)}%\n`;
+    if (story.createdAt) md += `**Created:** ${new Date(story.createdAt).toLocaleDateString()}\n`;
+    md += `\n---\n\n`;
+    if (story.notes) md += `## 📝 Premise & Notes\n\n${story.notes}\n\n---\n\n`;
+    md += `## 🔗 Linked Vault Assets (${linked.length})\n\n`;
+    for (const [title,items] of groups) {
+      if (!items.length) continue;
+      md += `### ${title} (${items.length})\n\n`;
+      for (const c of items) {
+        md += `#### ${c.name}\n`;
+        if (c.tags?.length) md += `*Tags: ${c.tags.join(', ')}*\n\n`;
+        if (c.content) md += `${String(c.content).trim()}\n\n`;
+        md += `---\n\n`;
+      }
+    }
+    if (releases.length) {
+      md += `## 🚀 Spawned Releases (${releases.length})\n\n`;
+      for (const r of releases) {
+        const m = r.metrics || {};
+        md += `- **${r.name}** [${r.status || 'Active'}]\n`;
+        if (r.releaseSource) md += `  - Source: ${r.releaseSource}\n`;
+        if (m.messages || m.uniqueChats) md += `  - Messages: ${m.messages || 0} | Unique Chats: ${m.uniqueChats || 0} | MpC: ${m.msgPerChat || '—'}\n`;
+      }
+      md += `\n`;
+    }
+    md += `*Exported from Anansi Creation Studio Dashboard on ${date.toLocaleDateString()}*\n`;
+    return md;
+  }
+
   const api = {
     STORY_PIPELINE,
     STEP_LABELS,
@@ -372,7 +436,9 @@
     storyStubAssets,
     storyReleases,
     filterStories,
-    relatedAssets
+    relatedAssets,
+    spawnRelease,
+    storyBrief
   };
   root.AnansiDashboardStoriesData = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

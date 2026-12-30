@@ -126,9 +126,9 @@
   function actionButton(label, action, attrs = '', className = '') {
     return `<button type="button" class="ds-btn ${className}" data-ds-action="${action}" ${attrs} ${state.busy ? 'disabled' : ''}>${esc(label)}</button>`;
   }
-  function disabledAction(label, reason, className = '') {
-    return `<button type="button" class="ds-btn ${className}" disabled title="${esc(reason)}">${esc(label)}</button>`;
-  }
+  const forgeBase = () => location.pathname.includes('/AnansiCreationStudio/') ? '/AnansiForge/' : '/forge/';
+  const forgeStoryLink = (story, action, label) =>
+    `<a class="ds-btn ds-forge" href="${forgeBase()}?dashboardStoryAction=${action}&storyId=${encodeURIComponent(story.id)}" target="_blank" rel="noreferrer">${esc(label)}</a>`;
   function pipelineHTML(story) {
     return `<div class="ds-pipeline">${Data.STORY_PIPELINE.map(step => {
       const done = Boolean(story.pipeline[step]);
@@ -189,7 +189,7 @@
           ${actionButton('+ Concept', 'new-concept', `data-story-id="${esc(story.id)}"`, 'ds-primary')}
           ${actionButton('Bulk cast', 'bulk-cast', `data-story-id="${esc(story.id)}"`)}
           ${actionButton('Manage linked assets', 'manage-links', `data-story-id="${esc(story.id)}"`)}
-          ${disabledAction('Export Brief', 'Export parity arrives in the next Stories slice.')}
+          ${actionButton('Export Brief', 'export-brief', `data-story-id="${esc(story.id)}"`)}
           <button type="button" data-ds-action="toggle-hub" data-story-id="${esc(story.id)}">Close Hub</button>
         </div>
       </div>
@@ -222,9 +222,9 @@
         ${releases.length ? `<p class="muted">Aggregate: ${totalMessages.toLocaleString()} messages · ${totalChats.toLocaleString()} unique chats</p>` : ''}
       </div>
       <div class="ds-hub-actions">
-        ${disabledAction('Spawn Release', 'Spawn parity arrives in the next Stories slice.', 'ds-primary')}
-        ${disabledAction('Create Project ↗ Forge', 'Forge Assembler handoff arrives with Projects parity.', 'ds-forge')}
-        ${disabledAction('Ensemble: this Story ↗ Forge', 'Forge ensemble handoff arrives with Projects parity.', 'ds-forge')}
+        ${actionButton('Spawn Release', 'spawn-release', `data-story-id="${esc(story.id)}"`, 'ds-primary')}
+        ${forgeStoryLink(story,'create-project','Create Project ↗ Forge')}
+        ${story.linkedVaultIds.length ? forgeStoryLink(story,'ensemble',`Ensemble: this Story (${story.linkedVaultIds.length}) ↗ Forge`) : ''}
         ${actionButton('Edit Metadata', 'edit-story', `data-story-id="${esc(story.id)}"`)}
         ${actionButton(story.status === 'Archived' ? 'Reactivate' : 'Archive', 'toggle-archive', `data-story-id="${esc(story.id)}"`)}
       </div>
@@ -246,8 +246,8 @@
       <td>${pipelineHTML(story)}</td>
       <td><strong>${Math.round(Data.readiness(story) * 100)}%</strong></td>
       <td><div class="ds-actions">
-        ${disabledAction('Spawn', 'Spawn parity arrives in the next Stories slice.', 'ds-primary')}
-        ${disabledAction('Create Project ↗ Forge', 'Forge Assembler handoff arrives with Projects parity.', 'ds-forge')}
+        ${actionButton('Spawn', 'spawn-release', `data-story-id="${esc(story.id)}"`, 'ds-primary')}
+        ${forgeStoryLink(story,'create-project','Create Project ↗ Forge')}
         <button type="button" data-ds-action="toggle-hub" data-story-id="${esc(story.id)}">${expanded ? 'Close Hub' : 'Hub'}</button>
         ${actionButton('Edit', 'edit-story', `data-story-id="${esc(story.id)}"`)}
         ${actionButton(story.status === 'Archived' ? 'Reactivate' : 'Archive', 'toggle-archive', `data-story-id="${esc(story.id)}"`)}
@@ -447,6 +447,35 @@
     `, 'Delete stub');
   }
 
+  function spawnDialogHTML() {
+    const story = storyById(state.dialog.storyId);
+    if (!story) return '';
+    const label = `Release #${(story.releaseIds || []).length + 1}`;
+    return dialogShell(`Spawn Release: ${story.name}`, `
+      <p class="muted">Creates the Release in Launchpad, links it back to this Story, and marks the Story Promoted. Universe, priority, tags, notes, linked assets, and Concept/Bio/Init Msg pipeline carry over.</p>
+      <label>Iteration label
+        <input name="iterationLabel" required value="${esc(label)}" autocomplete="off">
+      </label>`, '🚀 Spawn Release');
+  }
+
+  function briefDialogHTML() {
+    const story = storyById(state.dialog.storyId);
+    if (!story) return '';
+    const md = Data.storyBrief(story, state.records, state.components);
+    return `<div class="ds-dialog-backdrop" data-ds-dialog-backdrop>
+      <section class="ds-dialog ds-dialog-wide" role="dialog" aria-modal="true" aria-label="Story Brief">
+        <div class="ds-dialog-head"><h3>📄 Story Brief: ${esc(story.name)}</h3>
+        <button type="button" data-ds-action="close-dialog" aria-label="Close dialog">×</button></div>
+        <p class="muted">Markdown ready to copy or download.</p>
+        <textarea class="ds-brief" rows="18" readonly>${esc(md)}</textarea>
+        <div class="ds-dialog-actions">
+          <button type="button" data-ds-action="copy-brief" data-story-id="${esc(story.id)}">📋 Copy to Clipboard</button>
+          <button type="button" class="ds-primary" data-ds-action="download-brief" data-story-id="${esc(story.id)}">💾 Download .md</button>
+          <button type="button" data-ds-action="close-dialog">Close</button>
+        </div>
+      </section></div>`;
+  }
+
   function dialogHTML() {
     if (!state.dialog) return '';
     if (state.dialog.type === 'story') return storyDialogHTML();
@@ -454,6 +483,8 @@
     if (state.dialog.type === 'bulk-cast') return bulkCastDialogHTML();
     if (state.dialog.type === 'links') return linkDialogHTML();
     if (state.dialog.type === 'delete-stub') return deleteStubDialogHTML();
+    if (state.dialog.type === 'spawn') return spawnDialogHTML();
+    if (state.dialog.type === 'brief') return briefDialogHTML();
     return '';
   }
 
@@ -712,6 +743,27 @@
       case 'toggle-pipeline':
         togglePipelineInPlace(action, storyId, action.dataset.step);
         break;
+      case 'spawn-release': openDialog({ type:'spawn', storyId }); break;
+      case 'export-brief': openDialog({ type:'brief', storyId }); break;
+      case 'copy-brief': {
+        const story = storyById(storyId);
+        if (story) navigator.clipboard?.writeText(Data.storyBrief(story,state.records,state.components))
+          .then(()=>showNotice('📄 Story Brief copied to clipboard!'))
+          .catch(err=>showNotice(err.message,true));
+        break;
+      }
+      case 'download-brief': {
+        const story = storyById(storyId);
+        if (story) {
+          const md = Data.storyBrief(story,state.records,state.components);
+          const fileName = `${story.name.toLowerCase().replace(/[^a-z0-9]/g,'_')}_brief.md`;
+          const url = URL.createObjectURL(new Blob([md],{type:'text/markdown;charset=utf-8'}));
+          const a = document.createElement('a'); a.href=url; a.download=fileName;
+          document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+          showNotice(`💾 Downloaded ${fileName}`);
+        }
+        break;
+      }
       case 'toggle-archive': {
         const story = storyById(storyId);
         const nextStatus = story?.status === 'Archived' ? 'Active' : 'Archived';
@@ -747,6 +799,17 @@
           state.expandedStoryId = record.id;
           if (state.filters.status !== 'all') state.filters.status = record.status;
         }
+      });
+    }
+
+    if (dialog.type === 'spawn') {
+      const story = rawRecord(dialog.storyId);
+      perform(`🚀 Release spawned from ${story?.name || 'Story'} — see Launchpad.`, async () => {
+        if (!story) throw new Error('Story record not found.');
+        const { release, updatedStory } = Data.spawnRelease(story, fields.iterationLabel, { id:newId(), now:nowISO() });
+        await writeTrackerRecords([release, updatedStory]);
+        state.expandedStoryId = story.id;
+        if (state.filters.status === 'Active') state.filters.status = 'Promoted';
       });
     }
 

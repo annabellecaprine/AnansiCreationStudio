@@ -123,3 +123,5 @@
 
 .ds-step[aria-disabled="true"] { opacity:.65; }
 .ds-notice-error { border-color:#b45309; background:#2a1a00; color:#ffe0a1; }
+
+.ds-dialog-wide{max-width:min(920px,94vw)}.ds-brief{width:100%;font-family:ui-monospace,monospace;font-size:.82rem;line-height:1.5;white-space:pre-wrap}a.ds-btn{display:inline-flex;align-items:center;text-decoration:none}
