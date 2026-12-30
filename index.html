@@ -103,7 +103,7 @@ footer.standing a:hover{background:#e8a33d;color:#17141f}
 <section data-panel="launchpad" hidden><div id="dashboard-launchpad" aria-live="polite"><h2>Launchpad</h2><p class="muted">Loading live Forge Releases…</p></div></section>
 
 <section data-panel="metrics" hidden><div id="dashboard-metrics" aria-live="polite"><h2>Metrics</h2><p class="muted">Loading canonical Metrics…</p></div></section>
-<section data-panel="utilities" hidden><h2>🛠 Utilities</h2><p class="muted">Coming soon.</p></section>
+<section data-panel="utilities" hidden><div id="dashboard-utilities" aria-live="polite"><h2>Utilities</h2><p class="muted">Running read-only audit…</p></div></section>
 <section class="card" style="margin-top:16px"><h2>🔑 Guest keys</h2>
 <p class="muted">Copy-once secrets, hash-only storage. You own the studio; even the studio doesn't keep a readable copy.</p>
 <p><input id="gkName" placeholder="Guest username" autocomplete="off" data-lpignore="true">
@@ -424,6 +424,9 @@ if(gkOld&&mount&&!mount.contains(gkOld))mount.appendChild(gkOld);
   dataScript.src=metricsBase+'metrics-data.js';
   dataScript.onload=()=>{const s=document.createElement('script');s.src=metricsBase+'metrics.js';document.body.appendChild(s);};
   document.body.appendChild(dataScript);
+  const utilitiesBase=location.pathname.includes('/dashboard/')?'../utilities/':'utilities/';
+  const utilitiesScript=document.createElement('script');
+  utilitiesScript.src=utilitiesBase+'utilities.js';document.body.appendChild(utilitiesScript);
   loadProject('projects-data.js').then(()=>loadProject('projects.js')).catch(()=>{
     const mount=document.getElementById('dashboard-projects');
     if(mount)mount.innerHTML='<h2>Projects</h2><p class="muted">Projects module could not load. Nothing was written.</p>';
