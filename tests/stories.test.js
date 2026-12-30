@@ -51,6 +51,26 @@ assert.deepEqual(
   ['story-1']
 );
 
+assert.equal(Data.readyToSpawn({ ...story, status: 'Archived' }), false,
+  'Archived Stories never count as Ready to Spawn');
+assert.equal(Data.readyToSpawn({ ...story, status: 'Promoted' }), false,
+  'Promoted Stories have already crossed the spawn threshold');
+const sortable = [
+  { ...story, id: 'old', name: 'Old', createdAt: '2026-01-01', updatedAt: '2026-01-03', priority: 'P3', linkedVaultIds: ['a'], releaseIds: [] },
+  { ...story, id: 'new', name: 'New', createdAt: '2026-01-02', updatedAt: '2026-01-04', priority: 'P1', linkedVaultIds: ['a', 'b', 'c'], releaseIds: ['r1'] }
+];
+assert.deepEqual(Data.filterStories(sortable, { status: 'all', sort: 'updated-desc' }).map(s => s.id),
+  ['new', 'old'], 'most recently updated sort');
+assert.deepEqual(Data.filterStories(sortable, { status: 'all', sort: 'created-asc' }).map(s => s.id),
+  ['old', 'new'], 'oldest created sort');
+assert.deepEqual(Data.filterStories(sortable, { status: 'all', sort: 'priority' }).map(s => s.id),
+  ['new', 'old'], 'priority sort');
+assert.deepEqual(Data.filterStories(sortable, { status: 'all', sort: 'linked-desc' }).map(s => s.id),
+  ['new', 'old'], 'most linked sort');
+assert.deepEqual(Data.filterStories(sortable, { status: 'all', readyOnly: true }).map(s => s.id).sort(),
+  ['new'], 'ready-only filter uses Active criteria');
+
+
 // Write preparation mirrors Forge saveTrackerRecord and preserves the
 // complete existing record, including fields Dashboard does not display.
 const existingStory = {
@@ -121,6 +141,10 @@ assert(ui.includes("data-ds-action=\"toggle-pipeline\""), 'pipeline pills are cl
 assert(ui.includes('aria-pressed="${done}"'), 'pipeline pills expose pressed state');
 assert(ui.includes('Manage linked assets'), 'linked asset manager is present');
 assert(ui.includes('Bulk cast'), 'bulk cast is present');
+assert(ui.includes('Most recently updated'), 'recent sort is present');
+assert(ui.includes('window.scrollTo(scrollX, scrollY)'), 'render preserves page scroll');
+assert(ui.includes('preventScroll: true'), 'pipeline focus restore does not autocenter');
+assert(ui.includes('toggle-ready'), 'Ready to Spawn is a filter');
 assert(ui.includes('indexedDB.databases()'), 'existing database is verified before opening');
 assert(ui.includes('state.expandedStoryId = state.expandedStoryId === storyId ? null : storyId'),
   'pop-under Hub is an accordion: expanding one Story closes the previous');

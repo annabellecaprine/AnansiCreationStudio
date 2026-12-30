@@ -54,6 +54,10 @@
   }
 
   function readyToSpawn(story) {
+    // Archived Stories are finished/reference material and Promoted
+    // Stories have already crossed the spawn/project threshold. Counting
+    // either made Ready to Spawn larger than the live work queue.
+    if (!story || story.status !== 'Active') return false;
     return readiness(story) >= 0.75 ||
       (story.linkedVaultIds || []).length >= 2 ||
       Boolean(story.pipeline?.concept && story.pipeline?.initialMessage);
@@ -155,12 +159,31 @@
     if (filters?.priority && filters.priority !== 'all') {
       items = items.filter(story => (story.priority || null) === filters.priority);
     }
-    const direction = filters?.sort === 'readiness-asc' ? 1 : -1;
-    items.sort((a, b) => {
-      const scoreA = readiness(a) + priorityBoost(a.priority);
-      const scoreB = readiness(b) + priorityBoost(b.priority);
-      return direction * (scoreA - scoreB) || a.name.localeCompare(b.name);
-    });
+    if (filters?.readyOnly) items = items.filter(readyToSpawn);
+
+    const time = value => {
+      const parsed = Date.parse(value || '');
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+    const priorityRank = story => ({ P1: 1, P2: 2, P3: 3, P4: 4 }[story.priority] || 99);
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    const byReadiness = (a, b) =>
+      (readiness(b) + priorityBoost(b.priority)) -
+      (readiness(a) + priorityBoost(a.priority)) || byName(a, b);
+    const sorters = {
+      'updated-desc': (a, b) => time(b.updatedAt || b.createdAt) - time(a.updatedAt || a.createdAt) || byName(a, b),
+      'updated-asc': (a, b) => time(a.updatedAt || a.createdAt) - time(b.updatedAt || b.createdAt) || byName(a, b),
+      'created-desc': (a, b) => time(b.createdAt) - time(a.createdAt) || byName(a, b),
+      'created-asc': (a, b) => time(a.createdAt) - time(b.createdAt) || byName(a, b),
+      'name-asc': byName,
+      'name-desc': (a, b) => byName(b, a),
+      priority: (a, b) => priorityRank(a) - priorityRank(b) || byReadiness(a, b),
+      'linked-desc': (a, b) => (b.linkedVaultIds || []).length - (a.linkedVaultIds || []).length || byReadiness(a, b),
+      'releases-desc': (a, b) => (b.releaseIds || []).length - (a.releaseIds || []).length || byName(a, b),
+      'readiness-asc': (a, b) => -byReadiness(a, b),
+      'readiness-desc': byReadiness
+    };
+    items.sort(sorters[filters?.sort] || sorters['readiness-desc']);
     return items;
   }
 

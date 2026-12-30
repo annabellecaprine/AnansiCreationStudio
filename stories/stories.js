@@ -14,9 +14,9 @@
   const state = {
     loading: true, busy: false, error: '', notice: '',
     records: [], components: [], stories: [],
-    filters: { status: 'Active', search: '', universe: 'all', priority: 'all', sort: 'readiness-desc' },
+    filters: { status: 'Active', search: '', universe: 'all', priority: 'all', sort: 'readiness-desc', readyOnly: false },
     expandedStoryId: null, expandedStubId: null, dialog: null,
-    linkDraft: new Set(), linkFilters: { search: '', category: 'all', universe: 'all' }
+    restoreFocus: null, linkDraft: new Set(), linkFilters: { search: '', category: 'all', universe: 'all' }
   };
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({
@@ -458,6 +458,11 @@
   }
 
   function render() {
+    const scrollX = window.scrollX || 0;
+    const scrollY = window.scrollY || 0;
+    const oldTableWrap = mount.querySelector('.ds-table-wrap');
+    const tableScrollLeft = oldTableWrap?.scrollLeft || 0;
+    const tableScrollTop = oldTableWrap?.scrollTop || 0;
     const tally = counts();
     const visible = Data.filterStories(state.stories, state.filters);
     const statusPill = (value, label) =>
@@ -475,7 +480,7 @@
         ${statusPill('Promoted', 'Promoted')}
         ${statusPill('Archived', 'Archived')}
         ${statusPill('all', 'All Stories')}
-        <span class="ds-ready">● Ready to Spawn (${tally.ready})</span>
+        <button type="button" class="ds-ready" data-ds-action="toggle-ready" aria-pressed="${state.filters.readyOnly}" title="Active Stories only: readiness at least 75%, at least 2 linked Vault assets, or Concept + Init Msg complete">● Ready to Spawn (${tally.ready})</button>
       </div>
       <div class="ds-tools">
         ${actionButton('+ Story', 'new-story', '', 'ds-primary')}
@@ -491,8 +496,17 @@
           ${['P1', 'P2', 'P3', 'P4'].map(priority => `<option value="${priority}" ${state.filters.priority === priority ? 'selected' : ''}>${priority}</option>`).join('')}
         </select>
         <select data-ds-input="sort" aria-label="Sort stories">
+          <option value="updated-desc" ${state.filters.sort === 'updated-desc' ? 'selected' : ''}>Sort: Most recently updated</option>
+          <option value="updated-asc" ${state.filters.sort === 'updated-asc' ? 'selected' : ''}>Sort: Least recently updated</option>
+          <option value="created-desc" ${state.filters.sort === 'created-desc' ? 'selected' : ''}>Sort: Newest created</option>
+          <option value="created-asc" ${state.filters.sort === 'created-asc' ? 'selected' : ''}>Sort: Oldest created</option>
           <option value="readiness-desc" ${state.filters.sort === 'readiness-desc' ? 'selected' : ''}>Sort: Readiness high → low</option>
           <option value="readiness-asc" ${state.filters.sort === 'readiness-asc' ? 'selected' : ''}>Sort: Readiness low → high</option>
+          <option value="priority" ${state.filters.sort === 'priority' ? 'selected' : ''}>Sort: Priority</option>
+          <option value="name-asc" ${state.filters.sort === 'name-asc' ? 'selected' : ''}>Sort: Name A → Z</option>
+          <option value="name-desc" ${state.filters.sort === 'name-desc' ? 'selected' : ''}>Sort: Name Z → A</option>
+          <option value="linked-desc" ${state.filters.sort === 'linked-desc' ? 'selected' : ''}>Sort: Most linked assets</option>
+          <option value="releases-desc" ${state.filters.sort === 'releases-desc' ? 'selected' : ''}>Sort: Most releases</option>
         </select>
         <button type="button" data-ds-action="refresh" ${state.busy ? 'disabled' : ''}>Refresh</button>
       </div>
@@ -506,9 +520,20 @@
       </table></div>` : ''}
       ${dialogHTML()}
     </div>`;
+    const tableWrap = mount.querySelector('.ds-table-wrap');
+    if (tableWrap) {
+      tableWrap.scrollLeft = tableScrollLeft;
+      tableWrap.scrollTop = tableScrollTop;
+    }
+    window.scrollTo(scrollX, scrollY);
     if (state.dialog?.focusFirst) {
       state.dialog.focusFirst = false;
-      mount.querySelector('.ds-dialog input:not([readonly]), .ds-dialog textarea, .ds-dialog select')?.focus();
+      mount.querySelector('.ds-dialog input:not([readonly]), .ds-dialog textarea, .ds-dialog select')?.focus({ preventScroll: true });
+    } else if (state.restoreFocus && !state.busy) {
+      const target = mount.querySelector(state.restoreFocus);
+      state.restoreFocus = null;
+      target?.focus({ preventScroll: true });
+      window.scrollTo(scrollX, scrollY);
     }
   }
 
@@ -580,6 +605,9 @@
     const statusButton = event.target.closest('[data-ds-filter="status"]');
     if (statusButton) {
       state.filters.status = statusButton.dataset.value;
+      if (state.filters.status !== 'Active' && state.filters.status !== 'all') {
+        state.filters.readyOnly = false;
+      }
       render();
       return;
     }
@@ -589,6 +617,13 @@
     const stubId = action.dataset.stubId || null;
     switch (action.dataset.dsAction) {
       case 'refresh': load(); break;
+      case 'toggle-ready':
+        state.filters.readyOnly = !state.filters.readyOnly;
+        if (state.filters.readyOnly && state.filters.status !== 'Active' && state.filters.status !== 'all') {
+          state.filters.status = 'Active';
+        }
+        render();
+        break;
       case 'toggle-hub':
         state.expandedStoryId = state.expandedStoryId === storyId ? null : storyId;
         state.expandedStubId = null;
@@ -618,6 +653,7 @@
       case 'toggle-pipeline': {
         const step = action.dataset.step;
         const story = storyById(storyId);
+        state.restoreFocus = `[data-ds-action="toggle-pipeline"][data-story-id="${CSS.escape(storyId)}"][data-step="${step}"]`;
         perform(`${story?.name || 'Story'}: ${Data.STEP_LABELS[step]} ${story?.pipeline?.[step] ? 'cleared' : 'marked done'}.`, async () => {
           await mutateTrackerRecord(storyId, existing =>
             Data.togglePipeline(existing, step, { now: nowISO() }));
