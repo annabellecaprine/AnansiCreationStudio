@@ -1,6 +1,6 @@
 /**
  * Dashboard Launchpad data — pure normalization over Forge Release records.
- * Read-only slice. Creator declaration moves sections; pills/receipts warn.
+ * Creator declaration moves sections; pills/receipts warn, never gate.
  */
 (function (root, factory) {
   const api = factory();
@@ -63,8 +63,7 @@
         pillCount,
         warnings,
         section: sectionFor(release, today),
-        publicTransitionDue: !!(release.scheduledDate && release.scheduledDate <= today &&
-          release.status !== 'Archived' && release.visibility !== 'Public')
+        publicTransitionDue: duePublicTransition(release, today)
       };
     });
   }
@@ -104,5 +103,35 @@
     return result;
   }
 
-  return { STEPS, SECTIONS, todayString, sectionFor, buildReleases, filterReleases, counts };
+  function applyReleasePatch(existing, patch = {}, now = new Date().toISOString()) {
+    const next = { ...existing, ...patch, id: existing.id, assetType: 'release', updatedAt: now };
+    next.pipeline = { ...(existing.pipeline || {}), ...(patch.pipeline || {}) };
+    next.lifecycleEvents = [...(existing.lifecycleEvents || [])];
+    const event = (type,label,icon) => next.lifecycleEvents.push({ type,label,icon,timestamp:now });
+    if (existing.visibility !== 'Private' && next.visibility === 'Private') {
+      if (!next.privateLaunchDate) next.privateLaunchDate = now;
+      event('private_testing','Private Testing Started','🧪');
+    }
+    if (existing.visibility === 'Private' && next.visibility && next.visibility !== 'Private')
+      event('private_testing_ended','Private Testing Ended','🔬');
+    if (existing.visibility !== 'Pre-Release' && next.visibility === 'Pre-Release')
+      event('pre_release','Scheduled Pre-Release','⏰');
+    if (existing.visibility !== 'Public' && next.visibility === 'Public') {
+      event('public_release','Public Release','🚀');
+      if (!next.publishedDate) next.publishedDate = next.scheduledDate || now.slice(0,10);
+      next.pipeline.released = true;
+    }
+    if (!existing.scheduledDate && next.scheduledDate)
+      event('scheduled_release','Scheduled Release','📅');
+    if (existing.status !== 'Archived' && next.status === 'Archived') event('archived','Archived','📦');
+    if (existing.status === 'Archived' && next.status === 'Active') event('unarchived','Unarchived','📤');
+    return next;
+  }
+
+  function duePublicTransition(release, today = todayString()) {
+    return !!(release.scheduledDate && release.scheduledDate <= today && release.status !== 'Archived' &&
+      ['Private','Pre-Release'].includes(release.visibility));
+  }
+
+  return { STEPS, SECTIONS, todayString, sectionFor, buildReleases, filterReleases, counts, applyReleasePatch, duePublicTransition };
 });

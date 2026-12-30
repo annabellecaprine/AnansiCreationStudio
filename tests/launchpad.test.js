@@ -27,7 +27,20 @@ assert.equal(Data.counts(releases).ready, 1);
 assert.equal(Data.filterReleases(releases, { search:'tony' }).length, 1);
 
 const ui = fs.readFileSync('launchpad/launchpad.js', 'utf8');
-assert.doesNotMatch(ui, /readwrite|store\.put|store\.delete/);
+assert.match(ui, /readwrite/);
+assert.match(ui, /applyDueTransitions/);
+assert.match(ui, /data-dl-pill/);
+assert.match(ui, /data-dl-save/);
+assert.doesNotMatch(ui, /Calendar \+ Ready queue first/);
+const patched = Data.applyReleasePatch(
+  { id:'r9', assetType:'release', visibility:'Pre-Release', scheduledDate:'2026-12-18', pipeline:{ready:true}, futureField:'keep' },
+  { visibility:'Public' }, '2026-12-30T12:00:00.000Z');
+assert.equal(patched.futureField, 'keep');
+assert.equal(patched.publishedDate, '2026-12-18');
+assert.equal(patched.pipeline.released, true);
+assert.equal(patched.lifecycleEvents.at(-1).type, 'public_release');
+assert.equal(Data.duePublicTransition({visibility:'Private',scheduledDate:'2026-12-18'},'2026-12-30'), true);
+assert.equal(Data.duePublicTransition({visibility:'Unlisted',scheduledDate:'2026-12-18'},'2026-12-30'), false);
 assert.match(ui, /Ready for Public Launch/);
 assert.match(ui, /Release Calendar/);
 console.log('launchpad.test.js: all assertions passed');

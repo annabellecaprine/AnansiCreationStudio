@@ -34,3 +34,9 @@ body[data-screen="launchpad"] main{max-width:min(1680px,calc(100vw - 2rem))}
 #dashboard-launchpad .dl-ok{color:#62c370}
 #dashboard-launchpad .dl-empty{padding:1rem;color:var(--muted)}
 @media(max-width:900px){#dashboard-launchpad .dl-schedule-grid,#dashboard-launchpad .dl-groups{grid-template-columns:1fr}#dashboard-launchpad .dl-row{grid-template-columns:1fr 82px}#dashboard-launchpad .dl-hide{display:none}#dashboard-launchpad .dl-cal{grid-template-columns:repeat(4,1fr)}}
+
+#dashboard-launchpad .dl-notice{border:1px solid #3f7d4b;background:#17251b;border-radius:12px;padding:.8rem 1rem;font-weight:700}
+#dashboard-launchpad .dl-edit label{display:grid;gap:.3rem;margin:.55rem 0;font-size:.86rem;color:var(--muted)}
+#dashboard-launchpad .dl-edit input,#dashboard-launchpad .dl-edit select,#dashboard-launchpad .dl-edit textarea{background:#17131f;color:var(--ink);border:1px solid #3a2f52;border-radius:9px;padding:.5rem;font:inherit}
+#dashboard-launchpad .dl-actions{display:flex;gap:.6rem;flex-wrap:wrap;margin-top:.8rem}
+#dashboard-launchpad button.dl-pill{cursor:pointer}

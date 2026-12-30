@@ -1,5 +1,5 @@
 /**
- * Dashboard Launchpad — read-only slice.
+ * Dashboard Launchpad — queue management slice.
  * Calendar + Ready queue side-by-side; workflow accordions below.
  * Forge remains build/check; Dashboard tracks queue and links.
  */
@@ -17,7 +17,8 @@
     expandedId: null,
     weekOffset: 0,
     openSections: new Set(['progress', 'testing']),
-    filters: { search:'', universe:'all', priority:'all', series:'all', source:'all', schedule:'all', warnings:'all', sort:'scheduled' }
+    filters: { search:'', universe:'all', priority:'all', series:'all', source:'all', schedule:'all', warnings:'all', sort:'scheduled' },
+    notice: '', frozen: null
   };
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({
@@ -62,6 +63,54 @@
     } finally { db.close(); }
   }
 
+  async function writeRelease(id, patch) {
+    const db = await openForgeDB();
+    if (!db) throw new Error('Forge database not found on this origin.');
+    try {
+      const names = ['tracker_records','projects'].filter(n => db.objectStoreNames.contains(n));
+      const tx = db.transaction(names, 'readwrite');
+      const records = tx.objectStore('tracker_records');
+      const existing = await requestResult(records.get(id));
+      if (!existing || existing.assetType !== 'release') throw new Error('Release record not found.');
+      const next = Data.applyReleasePatch(existing, patch);
+      // Reciprocal Story/Project links, preserving complete records.
+      if (patch.sourceStoryId !== undefined && patch.sourceStoryId !== existing.sourceStoryId) {
+        if (existing.sourceStoryId) {
+          const oldStory = await requestResult(records.get(existing.sourceStoryId));
+          if (oldStory) records.put({ ...oldStory, releaseIds:(oldStory.releaseIds||[]).filter(x=>x!==id), updatedAt:next.updatedAt });
+        }
+        if (patch.sourceStoryId) {
+          const story = await requestResult(records.get(patch.sourceStoryId));
+          if (story) records.put({ ...story, releaseIds:[...new Set([...(story.releaseIds||[]),id])], updatedAt:next.updatedAt });
+        }
+      }
+      if (patch.projectId !== undefined && patch.projectId !== existing.projectId && names.includes('projects')) {
+        const projects = tx.objectStore('projects');
+        if (existing.projectId) {
+          const oldProject = await requestResult(projects.get(existing.projectId));
+          if (oldProject?.linkedReleaseId === id) projects.put({ ...oldProject, linkedReleaseId:null, modifiedAt:next.updatedAt, savedAt:next.updatedAt });
+        }
+        if (patch.projectId) {
+          const project = await requestResult(projects.get(patch.projectId));
+          if (project) projects.put({ ...project, linkedReleaseId:id, modifiedAt:next.updatedAt, savedAt:next.updatedAt });
+        }
+      }
+      records.put(next);
+      await new Promise((resolve,reject)=>{ tx.oncomplete=resolve; tx.onerror=()=>reject(tx.error); tx.onabort=()=>reject(tx.error||new Error('Write aborted')); });
+      return next;
+    } finally { db.close(); }
+  }
+
+  async function applyDueTransitions(data) {
+    const due = data.records.filter(r => r.assetType === 'release' && Data.duePublicTransition(r));
+    const done = [];
+    for (const release of due) {
+      await writeRelease(release.id, { visibility:'Public' });
+      done.push(release.name);
+    }
+    return done;
+  }
+
   function options(values, selected, allLabel) {
     return `<option value="all">${esc(allLabel)}</option>` + values.map(value =>
       `<option value="${esc(value)}" ${selected === value ? 'selected' : ''}>${esc(value)}</option>`).join('');
@@ -69,7 +118,23 @@
 
   function hubHTML(release) {
     const pills = Data.STEPS.map(([key,label]) =>
-      `<span class="dl-pill ${release.pipeline?.[key] ? 'on' : ''}">${release.pipeline?.[key] ? '✓' : '○'} ${esc(label)}</span>`).join('');
+      `<button type="button" class="dl-pill ${release.pipeline?.[key] ? 'on' : ''}" data-dl-pill="${esc(release.id)}" data-pill="${key}" aria-pressed="${!!release.pipeline?.[key]}">${release.pipeline?.[key] ? '✓' : '○'} ${esc(label)}</button>`).join('');
+    const stories = state.raw.records.filter(r=>r.assetType==='story').sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+    const projects = [...state.raw.projects].sort((a,b)=>String(a.name).localeCompare(String(b.name)));
+    const selectOptions = (items,current,none) => `<option value="">${none}</option>` + items.map(x=>`<option value="${esc(x.id)}" ${current===x.id?'selected':''}>${esc(x.name)}</option>`).join('');
+    const editForm = `<div class="dl-group dl-edit"><h4>Release controls</h4>
+      <label>Visibility <select data-dl-field="visibility">${['','Private','Pre-Release','Unlisted','Public'].map(v=>`<option value="${v}" ${release.visibility===v||(!release.visibility&&!v)?'selected':''}>${v||'In Progress'}</option>`).join('')}</select></label>
+      <label>Scheduled date <input type="date" data-dl-field="scheduledDate" value="${esc(release.scheduledDate||'')}"></label>
+      <label>Publish URL <input type="url" data-dl-field="janitorUrl" value="${esc(release.janitorUrl||'')}" placeholder="https://…"></label>
+      <label>Priority <select data-dl-field="priority">${['','P1','P2','P3','P4'].map(v=>`<option value="${v}" ${release.priority===v||(!release.priority&&!v)?'selected':''}>${v||'—'}</option>`).join('')}</select></label>
+      <label>Universe <input data-dl-field="universe" value="${esc(release.universe||'')}"></label>
+      <label>Series <select data-dl-field="series">${['standard','workshop','experimental','event_bot'].map(v=>`<option value="${v}" ${(release.series||'standard')===v?'selected':''}>${v}</option>`).join('')}</select></label>
+      <label>Tags <input data-dl-field="tags" value="${esc((release.tags||[]).join(', '))}" placeholder="comma, separated"></label>
+      <label>Story <select data-dl-field="sourceStoryId">${selectOptions(stories,release.sourceStoryId,'No Story link')}</select></label>
+      <label>Project <select data-dl-field="projectId">${selectOptions(projects,release.projectId,'No Project link')}</select></label>
+      <label>Notes <textarea data-dl-field="notes" rows="4">${esc(release.notes||'')}</textarea></label>
+      <div class="dl-actions"><button type="button" data-dl-save="${esc(release.id)}">Save Release</button>
+      <button type="button" data-dl-archive="${esc(release.id)}">${release.status==='Archived'?'Reactivate':'Archive'}</button></div></div>`;
     const links = [
       release.story ? `<span class="dl-badge">Story: ${esc(release.story.name)}</span>` : '',
       release.project ? `<span class="dl-badge">Project: ${esc(release.project.name)} · ${(release.project.componentIds || []).length} parts</span>` : '',
@@ -79,7 +144,7 @@
     ].filter(Boolean).join('');
     const lifecycle = (release.lifecycleEvents || []).slice(-6).reverse().map(event =>
       `<div class="dl-item">${esc(event.icon || '•')} ${esc(event.label || event.type)} · ${esc(fmtDate(event.timestamp))}</div>`).join('');
-    return `<div class="dl-hub"><div class="dl-groups">
+    return `<div class="dl-hub"><div class="dl-groups">${editForm}
       <div class="dl-group"><h4>Pipeline pills</h4><div class="dl-pills">${pills}</div>
         <p class="dl-muted">Creator decision. Missing pills warn, never gate.</p></div>
       <div class="dl-group"><h4>Notes</h4><div class="dl-note">${esc(release.notes || 'No notes recorded.')}</div>
@@ -87,7 +152,7 @@
       <div class="dl-group"><h4>Links &amp; warnings</h4><div class="dl-links">${links}</div>
         ${release.warnings.length ? `<div class="dl-warnings">${release.warnings.map(w => `<div>⚠ ${esc(w)}</div>`).join('')}</div>` : '<p class="dl-ok">✓ No launch warnings</p>'}
         <p class="dl-muted">Created ${esc(fmtDate(release.createdAt))} · Private ${esc(fmtDate(release.privateLaunchDate))} · Scheduled ${esc(fmtDate(release.scheduledDate))}</p>
-        ${release.publicTransitionDue ? '<p class="dl-warnings">⚠ Public transition due — write slice will record it.</p>' : ''}
+        ${release.publicTransitionDue ? '<p class="dl-warnings">⚠ Public transition due — Refresh records it.</p>' : ''}
         ${lifecycle}</div>
     </div></div>`;
   }
@@ -156,14 +221,20 @@
       mount.innerHTML = '<h2>Launchpad</h2><p class="muted">Forge database not found on this origin yet. Open Forge here first; nothing was written.</p>';
       return;
     }
-    const visible = Data.filterReleases(state.releases, state.filters);
+    let visible = Data.filterReleases(state.releases, state.filters);
+    if (!state.frozen) state.frozen = {
+      order: visible.map(r=>r.id),
+      sections: Object.fromEntries(state.releases.map(r=>[r.id,r.section]))
+    };
+    const orderIndex = new Map(state.frozen.order.map((id,i)=>[id,i]));
+    visible = visible.map(r=>({ ...r, section: state.frozen.sections[r.id] || r.section }))
+      .sort((a,b)=>(orderIndex.get(a.id)??9999)-(orderIndex.get(b.id)??9999));
     const bySection = Object.fromEntries(Data.SECTIONS.map(([id]) => [id, visible.filter(r => r.section === id)]));
     const counts = Data.counts(state.releases);
     const universes = [...new Set(state.releases.map(r => r.universe).filter(Boolean))].sort();
     mount.innerHTML = `
-      <div class="dl-top"><div><h2>🚀 Launchpad</h2>
-      <p class="muted">Calendar + Ready queue first; runway below. Source: <strong>Forge IndexedDB</strong> · read-only.</p></div>
-      <span class="dl-badge">Release day: Thursday</span></div>
+      <div class="dl-top"><h2>🚀 Launchpad</h2><span class="dl-badge">Release day: Thursday</span></div>
+      ${state.notice ? `<p class="dl-notice">${esc(state.notice)}</p>` : ''}
       <div class="dl-filters">
         <input id="dl-search" type="search" placeholder="Search releases, stories, projects, notes…" value="${esc(state.filters.search)}">
         <select id="dl-universe">${options(universes, state.filters.universe, 'All Universes')}</select>
@@ -200,7 +271,7 @@
   function bind() {
     const search = mount.querySelector('#dl-search');
     search?.addEventListener('input', () => {
-      state.filters.search = search.value;
+      state.filters.search = search.value; state.frozen = null;
       const pos = search.selectionStart;
       render();
       const next = mount.querySelector('#dl-search');
@@ -208,7 +279,7 @@
     });
     for (const key of ['universe','priority','series','source','schedule','warnings','sort']) {
       mount.querySelector(`#dl-${key}`)?.addEventListener('change', event => {
-        state.filters[key] = event.target.value; render();
+        state.filters[key] = event.target.value; state.frozen = null; render();
       });
     }
     mount.querySelector('#dl-refresh')?.addEventListener('click', load);
@@ -219,6 +290,45 @@
       state.expandedId = state.expandedId === button.dataset.dlHub ? null : button.dataset.dlHub;
       render();
     }));
+    mount.querySelectorAll('[data-dl-pill]').forEach(button => button.addEventListener('click', async () => {
+      const release = state.releases.find(r=>r.id===button.dataset.dlPill);
+      if (!release) return;
+      try {
+        await writeRelease(release.id, { pipeline:{ [button.dataset.pill]: !release.pipeline?.[button.dataset.pill] } });
+        state.notice = `Saved pill for ${release.name}. Row stays put until Refresh.`;
+        await reloadKeepingFrozen();
+      } catch (err) { state.notice = `Could not save: ${err.message}`; render(); }
+    }));
+    mount.querySelectorAll('[data-dl-save]').forEach(button => button.addEventListener('click', async () => {
+      const hub = button.closest('.dl-hub');
+      const get = name => hub.querySelector(`[data-dl-field="${name}"]`)?.value ?? '';
+      const patch = {
+        visibility:get('visibility') || null,
+        scheduledDate:get('scheduledDate') || null,
+        janitorUrl:get('janitorUrl').trim(),
+        priority:get('priority') || null,
+        universe:get('universe').trim(),
+        series:get('series'),
+        tags:get('tags').split(',').map(x=>x.trim()).filter(Boolean),
+        sourceStoryId:get('sourceStoryId') || null,
+        projectId:get('projectId') || null,
+        notes:get('notes')
+      };
+      try {
+        await writeRelease(button.dataset.dlSave, patch);
+        state.notice = 'Release saved. Row/section stays put until Refresh.';
+        await reloadKeepingFrozen();
+      } catch (err) { state.notice = `Could not save: ${err.message}`; render(); }
+    }));
+    mount.querySelectorAll('[data-dl-archive]').forEach(button => button.addEventListener('click', async () => {
+      const release = state.releases.find(r=>r.id===button.dataset.dlArchive);
+      if (!release) return;
+      try {
+        await writeRelease(release.id, { status: release.status==='Archived' ? 'Active' : 'Archived' });
+        state.notice = `${release.name} ${release.status==='Archived' ? 'reactivated' : 'archived'}. Refresh to re-section.`;
+        await reloadKeepingFrozen();
+      } catch (err) { state.notice = `Could not save: ${err.message}`; render(); }
+    }));
     mount.querySelectorAll('[data-dl-section] > summary').forEach(summary => summary.addEventListener('click', () => {
       const details = summary.parentElement;
       // Click fires before native toggle; record the state it is about to enter.
@@ -227,16 +337,30 @@
     }));
   }
 
+  async function reloadKeepingFrozen() {
+    const data = await readStores();
+    state.raw = data;
+    state.releases = data.missingDatabase ? [] : Data.buildReleases(data);
+    render();
+  }
+
   async function load() {
-    state.loading = true; state.error = ''; render();
+    state.loading = true; state.error = ''; state.frozen = null; render();
     try {
-      const data = await readStores();
+      let data = await readStores();
       state.missingDatabase = data.missingDatabase;
+      if (!data.missingDatabase) {
+        const transitioned = await applyDueTransitions(data);
+        if (transitioned.length) {
+          state.notice = `🚀 Scheduled Public transition recorded: ${transitioned.join(', ')}.`;
+          data = await readStores();
+        }
+      }
       state.raw = data;
       state.releases = data.missingDatabase ? [] : Data.buildReleases(data);
     } catch (err) {
       console.error(err);
-      state.error = `Launchpad could not read Forge Releases: ${err.message}. Nothing was written.`;
+      state.error = `Launchpad could not load Forge Releases: ${err.message}.`;
     } finally {
       state.loading = false; render();
     }
