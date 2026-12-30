@@ -15,7 +15,7 @@
   const SECTIONS = [
     ['ready','Ready for Public Launch','Scheduled, or held while you decide order'],
     ['progress','In Progress','Story got serious; runway has begun'],
-    ['testing','In Testing (Private Build)','Private JanitorAI testing phase'],
+    ['testing','In Testing (Private Build)','Private testing phase'],
     ['released','Released','Public'],
     ['archived','Archived / Retired','Archived']
   ];
@@ -53,7 +53,7 @@
       if (project && !botReceipt) warnings.push('No Bot freeze receipt');
       if (project && !lorebookReceipt) warnings.push('No lorebook receipt');
       if (release.visibility === 'Pre-Release' && !release.scheduledDate) warnings.push('Needs scheduled date');
-      if (!release.janitorUrl && ['Private','Pre-Release','Public','Unlisted'].includes(release.visibility)) warnings.push('No JanitorAI URL');
+      if (!release.janitorUrl && ['Private','Pre-Release','Public','Unlisted'].includes(release.visibility)) warnings.push('No publish URL');
       return {
         ...release,
         project,

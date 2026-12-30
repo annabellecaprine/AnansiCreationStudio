@@ -31,3 +31,6 @@ assert.doesNotMatch(ui, /readwrite|store\.put|store\.delete/);
 assert.match(ui, /Ready for Public Launch/);
 assert.match(ui, /Release Calendar/);
 console.log('launchpad.test.js: all assertions passed');
+
+assert.match(ui, /length:14/);
+assert.doesNotMatch(ui, /Private JanitorAI testing/);

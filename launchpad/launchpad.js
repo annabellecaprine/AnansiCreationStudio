@@ -74,7 +74,7 @@
       release.story ? `<span class="dl-badge">Story: ${esc(release.story.name)}</span>` : '',
       release.project ? `<span class="dl-badge">Project: ${esc(release.project.name)} · ${(release.project.componentIds || []).length} parts</span>` : '',
       release.project ? `<a class="dl-link" href="${forgeBase()}" target="_blank" rel="noreferrer">Open Forge Assembler</a>` : '',
-      release.janitorUrl ? `<a class="dl-link" href="${esc(release.janitorUrl)}" target="_blank" rel="noreferrer">JanitorAI Bot</a>` : '',
+      release.janitorUrl ? `<a class="dl-link" href="${esc(release.janitorUrl)}" target="_blank" rel="noreferrer">Publish Page</a>` : '',
       `<span class="dl-badge">Metrics: ${Number(release.metrics?.messages || 0).toLocaleString()} messages · ${Number(release.metrics?.uniqueChats || 0).toLocaleString()} chats</span>`
     ].filter(Boolean).join('');
     const lifecycle = (release.lifecycleEvents || []).slice(-6).reverse().map(event =>
@@ -124,8 +124,8 @@
     const today = new Date(); today.setHours(0,0,0,0);
     const monday = new Date(today);
     monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7) + state.weekOffset * 7);
-    const days = Array.from({length:7}, (_,i) => { const d = new Date(monday); d.setDate(d.getDate()+i); return d; });
-    const names = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+    const days = Array.from({length:14}, (_,i) => { const d = new Date(monday); d.setDate(d.getDate()+i); return d; });
+    const names = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun','Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
     return `<div class="dl-panel"><div class="dl-panel-head"><strong>Release Calendar</strong>
       <span><button type="button" data-dl-week="-1">← Prev</button> <button type="button" data-dl-week="1">Next →</button></span></div>
       <div class="dl-cal">${days.map((day,i) => {
@@ -190,7 +190,7 @@
       <p class="dl-muted">${counts.all} Releases · ${counts.ready} Ready · ${counts.testing} Testing · ${counts.progress} In Progress · ${counts.released} Released · ${counts.archived} Archived${counts.due ? ` · ⚠ ${counts.due} Public transition due` : ''}</p>
       <div class="dl-schedule-grid">${calendarHTML(visible)}${readyHTML(bySection.ready)}</div>
       ${sectionHTML('progress','In Progress','Story got serious; runway has begun',bySection.progress)}
-      ${sectionHTML('testing','In Testing (Private Build)','Private JanitorAI testing phase',bySection.testing)}
+      ${sectionHTML('testing','In Testing (Private Build)','Private testing phase',bySection.testing)}
       ${sectionHTML('released','Released','Public',bySection.released)}
       ${sectionHTML('archived','Archived / Retired','Archived',bySection.archived)}
     `;
@@ -219,9 +219,11 @@
       state.expandedId = state.expandedId === button.dataset.dlHub ? null : button.dataset.dlHub;
       render();
     }));
-    mount.querySelectorAll('[data-dl-section]').forEach(details => details.addEventListener('toggle', () => {
-      if (details.open) state.openSections.add(details.dataset.dlSection);
-      else state.openSections.delete(details.dataset.dlSection);
+    mount.querySelectorAll('[data-dl-section] > summary').forEach(summary => summary.addEventListener('click', () => {
+      const details = summary.parentElement;
+      // Click fires before native toggle; record the state it is about to enter.
+      if (details.open) state.openSections.delete(details.dataset.dlSection);
+      else state.openSections.add(details.dataset.dlSection);
     }));
   }
 
