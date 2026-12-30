@@ -53,7 +53,7 @@ input{width:100%;padding:.6rem;border-radius:10px;border:1px solid var(--violet)
 <select id="gkScope"><option value="image.generate">🖼 image.generate</option><option value="song.generate">🎵 song.generate</option></select>
 <input id="gkDays" type="number" value="7" min="1" style="width:70px"> days
 <button id="gkCreate">🔑 Create guest key</button></p>
-<p id="gkSecret"></p><div id="gkList"></div></section>
+<p><button id="gkExport">⬇ Export Transport guest store</button> <span class="muted">hash-only, for Titan courier ANANSI_TRANSPORT_STORE</span></p><p id="gkSecret"></p><div id="gkList"></div></section>
 </main><footer>Dashboard owns references, choices, receipts, and Stories post-its. Forge personality · Gallery art · Composer songs · Writer prose · Workbench evidence.</footer>
 <script>
 const DATA={
@@ -150,6 +150,10 @@ document.getElementById("gkCreate")?.addEventListener("click",async()=>{
  gkSave(list);document.getElementById("gkSecret").innerHTML="Copy once for <strong>"+esc(name)+"</strong>: <code>"+secret+"</code> — never shown again.";
  gkRender();});
 gkRender();
+document.getElementById("gkExport")?.addEventListener("click",()=>{
+ const guests=gkLoad().map(g=>({username:g.username,scopes:g.scopes,expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},usage:{jobs:g.usedJobs},secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:g.revoked}));
+ const blob=new Blob([JSON.stringify({guests},null,2)],{type:"application/json"});
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="transport-guests.json";a.click();});
 
 </script><footer style="text-align:center;padding:18px;color:#b9b0cc">Bug reports &amp; feedback: <a href="mailto:anansicreationstudio@gmail.com" style="color:#e8a33d">anansicreationstudio@gmail.com</a> · <a href="https://ko-fi.com/" style="color:#7fd1c0">Ko-Fi</a></footer><section style="max-width:720px;margin:18px auto;padding:16px;border:1px solid #3d3552;border-radius:14px;background:#221d30">
 <h2>🤖 LLM settings (shared, local only)</h2>

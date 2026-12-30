@@ -41,7 +41,7 @@ function authenticate(store,secret,scope){
   return{ok:true,guest:publicRecord(r)};
 }
 const ROUTES={"/image/":{port:8765,scope:"image.generate"},"/song/":{port:8766,scope:"song.generate"}};
-function createServer(store,ownerToken){
+function createServer(store,ownerToken,storePath){
   return http.createServer((req,res)=>{
     const send=(c,o)=>{res.writeHead(c,{"content-type":"application/json","access-control-allow-origin":"*"});res.end(JSON.stringify(o));};
     if(req.url==="/v1/health")return send(200,{ok:true,service:"anansi-transport",routes:Object.keys(ROUTES)});
@@ -53,7 +53,7 @@ function createServer(store,ownerToken){
     if(!isOwner){
       const a=authenticate(store,secret,ROUTES[prefix].scope);
       if(!a.ok)return send(401,{error:a.error});
-      const rec=store.guests.find(g=>g.username===a.guest.username);rec.usage.jobs++;
+      const rec=store.guests.find(g=>g.username===a.guest.username);rec.usage.jobs++; if(storePath){try{fs.writeFileSync(storePath,JSON.stringify(store,null,2));}catch(e){}}
       console.log("transport job guest="+a.guest.username+" fp="+a.guest.fingerprint+" route="+prefix);
     }
     const target="http://127.0.0.1:"+ROUTES[prefix].port+req.url.slice(prefix.length-1);
@@ -71,7 +71,7 @@ if(require.main===module){
   const storePath=process.env.ANANSI_TRANSPORT_STORE||"transport-guests.json";
   let store={guests:[]};try{store=JSON.parse(fs.readFileSync(storePath,"utf8"));}catch(e){}
   const port=Number(process.env.ANANSI_TRANSPORT_PORT||8767);
-  createServer(store,process.env.ANANSI_TRANSPORT_TOKEN).listen(port,process.env.ANANSI_TRANSPORT_HOST||"127.0.0.1",
+  createServer(store,process.env.ANANSI_TRANSPORT_TOKEN,storePath).listen(port,process.env.ANANSI_TRANSPORT_HOST||"127.0.0.1",
     ()=>console.log("Anansi Transport courier port "+port+" image->8765 song->8766"));
 }
 module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,fingerprint,createServer,ROUTES};
