@@ -2,13 +2,13 @@
   const mount=document.getElementById('dashboard-utilities'); if(!mount)return;
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const req=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});
-  let report=null,notice='';
+  let report=null,notice='',raw=null;
   async function load(){const dbs=await indexedDB.databases();
     if(!dbs.some(d=>d.name==='anansi-forge')){mount.innerHTML='<h2>🛠 Utilities</h2><p class="muted">Forge database not found on this origin. Nothing was written.</p>';return;}
     const db=await req(indexedDB.open('anansi-forge'));
     try{const get=s=>db.objectStoreNames.contains(s)?req(db.transaction(s,'readonly').objectStore(s).getAll()):Promise.resolve([]);
       const [records,components,projects,receipts,identities]=await Promise.all([get('tracker_records'),get('vault_components'),get('projects'),get('project_receipts'),get('identities')]);
-      report=audit({records,components,projects,receipts,identities});
+      raw={records,components,projects,receipts,identities};report=audit(raw);
     }finally{db.close();} render();}
   function audit({records,components,projects,receipts,identities}){
     const releases=records.filter(r=>r.assetType==='release');
@@ -46,16 +46,57 @@
     </div>
     <div class="metrics-grid" style="margin-top:12px">
       ${list('⚠ Missing publish URLs',h.missingUrls,i=>`${esc(i.name)} (${esc(i.visibility)})`)}
-      ${list('⚠ Orphan Story assets',h.orphanStoryAssets,i=>`${esc(i.story)} → ${esc(i.id)}`)}
-      ${list('⚠ Orphan Project parts',h.orphanProjectParts,i=>`${esc(i.project)} → ${esc(i.id)}`)}
+      <div class="metrics-card"><h3>⚠ Orphan references (${h.orphanStoryAssets.length+h.orphanProjectParts.length})</h3>
+      <p class="muted">Dangling UUIDs only. Uncheck any to keep. Removal touches references, never components.</p>
+      ${h.orphanStoryAssets.map((i,n)=>`<label style="display:block"><input type="checkbox" checked data-orphan-story="${n}"> Story: ${esc(i.story)} → ${esc(i.id)}</label>`).join('')}
+      ${h.orphanProjectParts.map((i,n)=>`<label style="display:block"><input type="checkbox" checked data-orphan-project="${n}"> Project: ${esc(i.project)} → ${esc(i.id)}</label>`).join('')}
+      ${(h.orphanStoryAssets.length+h.orphanProjectParts.length)?'<button data-act="repair-orphans">Remove selected dangling references</button>':'<p>✓ None found.</p>'}</div>
+      <div class="metrics-card"><h3>🪪 Identity registry</h3><p>${c.identities} identities · ${c.byCategory.character||0} characters</p>
+      <p class="muted">Additive only: create missing identity records (slug+UUID), no auto-merge, duplicates untouched.</p>
+      <button data-act="seed-identities">Create missing identities</button></div>
       ${list('⚠ Duplicate identity names',h.duplicateIdentities,i=>`${esc(i.name)} ×${i.count}`)}
       ${list('⚠ Failed Metrics pulls',h.failedPulls,i=>`${esc(i.capturedAt)} · ${esc(i.error||'')}`)}
       <div class="metrics-card"><h3>Migration one-cycle (held)</h3><p>Covers out of Forge · legacy orgs · old metrics reference export.</p><p class="muted">Kept until stability cycle completes, then curated tightly or retired. No destructive action here yet.</p></div>
       <div class="metrics-card"><h3>Optional timers (off)</h3><p>Audit timer · Work timer</p><p class="muted">Off by default. Enable only on your word.</p></div>
     </div>`;
     mount.querySelector('[data-act="refresh"]').onclick=load;
+    const repairBtn=mount.querySelector('[data-act="repair-orphans"]');
+    if(repairBtn)repairBtn.onclick=repairOrphans;
+    mount.querySelector('[data-act="seed-identities"]').onclick=seedIdentities;
     mount.querySelector('[data-act="export"]').onclick=()=>{const blob=new Blob([JSON.stringify(report,null,2)],{type:'application/json'});
       const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='anansi-utilities-audit.json';a.click();URL.revokeObjectURL(a.href);
       notice='Audit report exported.';render();};}
+  async function openDb(){return req(indexedDB.open('anansi-forge'));}
+  async function repairOrphans(){
+    const storySel=[...mount.querySelectorAll('[data-orphan-story]:checked')].map(c=>report.health.orphanStoryAssets[Number(c.dataset.orphanStory)]);
+    const projSel=[...mount.querySelectorAll('[data-orphan-project]:checked')].map(c=>report.health.orphanProjectParts[Number(c.dataset.orphanProject)]);
+    if(!storySel.length&&!projSel.length)return;
+    if(!confirm(`Remove ${storySel.length+projSel.length} dangling reference(s)? Components untouched.`))return;
+    const db=await openDb();let removed=0;
+    try{const tx=db.transaction(['tracker_records','projects'],'readwrite');
+      const done=new Promise((res,rej)=>{tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});
+      for(const item of storySel){const story=raw.records.find(r=>r.assetType==='story'&&r.name===item.story);
+        if(story){story.linkedVaultIds=(story.linkedVaultIds||[]).filter(id=>id!==item.id);tx.objectStore('tracker_records').put(story);removed++;}}
+      for(const item of projSel){const project=raw.projects.find(p=>p.name===item.project);
+        if(project){if(Array.isArray(project.parts))project.parts=project.parts.filter(x=>(typeof x==='string'?x:x.componentId||x.id)!==item.id);
+          if(Array.isArray(project.componentIds))project.componentIds=project.componentIds.filter(id=>id!==item.id);
+          tx.objectStore('projects').put(project);removed++;}}
+      await done;
+    }finally{db.close();}
+    notice=`Removed ${removed} dangling reference(s). Re-running audit.`;await load();}
+  async function seedIdentities(){
+    const chars=raw.components.filter(c=>c.category==='character');
+    const linked=new Set(raw.identities.flatMap(i=>i.componentIds||[]));
+    const missing=chars.filter(c=>!linked.has(c.id));
+    if(!missing.length){notice='No missing identities.';render();return;}
+    if(!confirm(`Create ${missing.length} missing identity record(s)? Additive, no auto-merge.`))return;
+    const slugify=n=>String(n||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+    const db=await openDb();
+    try{const tx=db.transaction('identities','readwrite');
+      const done=new Promise((res,rej)=>{tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});
+      for(const c of missing)tx.objectStore('identities').put({uuid:crypto.randomUUID(),slug:slugify(c.name),type:'character',name:c.name,representations:[],memberships:[],componentIds:[c.id],createdAt:new Date().toISOString()});
+      await done;
+    }finally{db.close();}
+    notice=`Created ${missing.length} identity record(s). Duplicates untouched.`;await load();}
   load();
 })();
