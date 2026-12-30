@@ -34,7 +34,8 @@
       if (!bot) throw new Error('No Release with a JanitorAI publish URL found.');
       const uuid = uuidFromUrl(bot.janitorUrl);
       const response = await fetch(`/api/janitor-metrics?uuid=${encodeURIComponent(uuid)}`, { headers:{accept:'application/json'} });
-      const data = await response.json().catch(() => ({}));
+      const data = await response.json().catch(() => null);
+      if (!data) throw new Error(`Metrics endpoint returned HTTP ${response.status} non-JSON — Cloudflare Function/Worker is not running.`);
       if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
       result.innerHTML = `✓ <strong>${esc(bot.name)}</strong>${data.name && data.name!==bot.name ? ` (${esc(data.name)})` : ''}<br>
         Total Chats: <strong>${Number(data.totalChats).toLocaleString()}</strong> ·
