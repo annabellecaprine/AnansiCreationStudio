@@ -27,11 +27,13 @@
     const snapshots=records.filter(r=>r.assetType==='metric-snapshot'&&r.status==='accepted');
     const notes=records.filter(r=>r.assetType==='timeline-note');
     const legacyOrgs=components.filter(c=>c.category==='organization');
+    const embeddedCovers=components.filter(c=>Object.values(c).some(v=>typeof v==='string'&&v.startsWith('data:image')));
+    const coverBytes=embeddedCovers.reduce((sum,c)=>sum+Object.values(c).filter(v=>typeof v==='string'&&v.startsWith('data:image')).reduce((a,v)=>a+v.length,0),0);
     const byCategory={};components.forEach(c=>byCategory[c.category]=(byCategory[c.category]||0)+1);
     return{generatedAt:new Date().toISOString(),
       counts:{releases:releases.length,stories:stories.length,stubs:stubs.length,openStubs:stubs.filter(s=>!s.promotedToVaultId).length,
         components:components.length,projects:projects.length,receipts:receipts.length,identities:identities.length,
-        snapshots:snapshots.length,timelineNotes:notes.length,legacyOrgs:legacyOrgs.length,byCategory},
+        snapshots:snapshots.length,timelineNotes:notes.length,legacyOrgs:legacyOrgs.length,embeddedCovers:embeddedCovers.length,coverBytes,byCategory},
       health:{missingUrls:missingUrls.map(r=>({name:r.name,visibility:r.visibility})),
         orphanStoryAssets,orphanProjectParts,duplicateIdentities,
         failedPulls:failedPulls.map(r=>({releaseId:r.releaseId,release:(releases.find(x=>x.id===r.releaseId)||{}).name||r.releaseId,publishUrl:r.publishUrl||'',capturedAt:r.capturedAt,error:r.error}))}};
@@ -59,6 +61,7 @@
       <button data-act="seed-identities">Create missing identities</button></div>
       ${list('⚠ Duplicate identity names',h.duplicateIdentities,i=>`${esc(i.name)} ×${i.count}`)}
       ${list('⚠ Failed Metrics pulls',h.failedPulls,i=>`${esc(i.release)} · ${esc(i.capturedAt)} · ${esc(i.error||'')}${i.publishUrl?' · '+esc(i.publishUrl):''}`)}
+      <div class="metrics-card"><h3>🖼 Covers out of Forge (preview)</h3><p>${c.embeddedCovers} component(s) with embedded cover data · ≈${(c.coverBytes/1048576).toFixed(1)} MB</p><p class="muted">Preview only. Purge stays in Forge until this preview is verified against Forge Cover References, then moves here one-cycle.</p></div>
       <div class="metrics-card"><h3>Migration one-cycle (held)</h3><p>Covers out of Forge · legacy orgs · old metrics reference export.</p><p class="muted">Kept until stability cycle completes, then curated tightly or retired. No destructive action here yet.</p></div>
       <div class="metrics-card"><h3>Optional timers (off)</h3><p>Audit timer · Work timer</p><p class="muted">Off by default. Enable only on your word.</p></div>
     </div>`;
