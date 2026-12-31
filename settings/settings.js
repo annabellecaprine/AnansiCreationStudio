@@ -87,6 +87,7 @@ node transport/server.js</pre></div>
       for(const t of ['AnansiForge','AnansiGallery','AnansiComposer','AnansiWriter','AnansiWorkbench'])
         await root.getDirectoryHandle(t,{create:true});
       localStorage.setItem('anansi-document-root',h.name);
+      await new Promise((res,rej)=>{const r=indexedDB.open('anansi-studio',1);r.onupgradeneeded=()=>r.result.createObjectStore('handles');r.onsuccess=()=>{const tx=r.result.transaction('handles','readwrite');tx.objectStore('handles').put(root,'documentRoot');tx.oncomplete=res;tx.onerror=()=>rej(tx.error);};r.onerror=()=>rej(r.error);});
       notice=`Document Root set: ${h.name}/AnansiCreationStudio with per-tool folders.`;render();
     }catch(e){if(e.name!=='AbortError'){notice='Folder pick failed: '+e.message;render();}}};
     mount.querySelectorAll('[data-day]').forEach(c=>c.onchange=()=>{
