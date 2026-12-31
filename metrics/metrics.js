@@ -104,11 +104,11 @@
     <p class="muted">${Object.entries(sum.health||{}).map(([k,v])=>esc(k)+' '+esc(v)).join(' · ')}</p></div>`;
   }
   function galleryTab(){return summaryTab('gallery','Gallery');}
-  function render(){const tabs=[['overview','Overview'],['bots','Bots'],['gallery','Gallery'],['composer','Composer · contract pending'],['writer','Writer · contract pending'],['workbench','Workbench · contract pending']];
+  function render(){const tabs=[['overview','Overview'],['bots','Bots'],['gallery','Gallery'],['composer','Composer'],['writer','Writer · contract pending'],['workbench','Workbench · contract pending']];
     mount.innerHTML=`<h2>📊 Metrics — federation standup</h2><p class="muted">Public counters: Total Chats · Unique Chats · Favorites. Everything else internal derived. Canonical history only.</p>
     ${state.notice?`<p class="metrics-note">${esc(state.notice)}</p>`:''}
     <div class="metrics-tabs">${tabs.map(([id,label])=>`<button data-tab="${id}" aria-selected="${state.tab===id}">${label}</button>`).join('')}</div>
-    ${state.tab==='overview'?overview():state.tab==='bots'?bots():state.tab==='gallery'?galleryTab():`<div class="metrics-card"><h3>${esc(tabs.find(t=>t[0]===state.tab)[1])}</h3><p class="muted">Internal metrics contract not published yet. This tab lights up when the tool publishes its summary/receipts.</p></div>`}`;
+    ${state.tab==='overview'?overview():state.tab==='bots'?bots():state.tab==='gallery'?galleryTab():state.tab==='composer'?summaryTab('composer','Composer'):`<div class="metrics-card"><h3>${esc(tabs.find(t=>t[0]===state.tab)[1])}</h3><p class="muted">Internal metrics contract not published yet. This tab lights up when the tool publishes its summary/receipts.</p></div>`}`;
     mount.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{state.tab=b.dataset.tab;render();});
     mount.querySelectorAll('[data-sort]').forEach(c=>c.onchange=()=>{state.sort=c.value;render();});
     mount.querySelectorAll('[data-search]').forEach(c=>c.oninput=()=>{state.search=c.value.toLowerCase();render();const n=mount.querySelector('[data-search]');n.focus();n.setSelectionRange(n.value.length,n.value.length);});
