@@ -150,7 +150,7 @@ async function registryCounts(){
 }
 registryCounts();
 
-</script><section id="settings-page" hidden><div id="settings-root"><h2>⚙ Settings</h2><p class="muted">Loading Settings…</p></div></section><footer class="standing"><a href="https://docs.google.com/forms/d/e/1FAIpQLSc7d3BIiCrfhPvGaeMfUmBKrV-xNJ4Z_PkkhEv_c6QXgVNHQA/viewform">Contact</a><a href="https://ko-fi.com/fechin">Support Us</a></footer><script>
+</script><section id="settings-page" hidden><div id="settings-root"><h2>⚙ Settings</h2><p class="muted">Loading Settings…</p></div></section><footer class="standing"><a target="_blank" rel="noopener" href="https://docs.google.com/forms/d/e/1FAIpQLSc7d3BIiCrfhPvGaeMfUmBKrV-xNJ4Z_PkkhEv_c6QXgVNHQA/viewform">Contact</a><a target="_blank" rel="noopener" href="https://ko-fi.com/fechin">Support Us</a></footer><script>
 (function(){
  const splash=document.getElementById('splash');
  const header=document.querySelector('header');
@@ -199,8 +199,10 @@ registryCounts();
  }
  const requestedScreen=typeof URLSearchParams!=='undefined'?new URLSearchParams(location.search||'').get('screen'):null;
  showScreen(screens.has(requestedScreen)?requestedScreen:'splash',false);
- // One skippable logo intro per page load, never repeated by Back to Dashboard.
- if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+ // Logo intro once per browser session; returning from a tool skips it.
+ const introSeen=(()=>{try{return sessionStorage.getItem('anansi-intro-seen')}catch(e){return null}})();
+ if(!introSeen&&!requestedScreen&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
+   try{sessionStorage.setItem('anansi-intro-seen','1')}catch(e){}
    const overlay=document.createElement('button');
    overlay.type='button';overlay.id='now-loading';
    overlay.setAttribute('aria-label','Enter Anansi Creation Studio');
