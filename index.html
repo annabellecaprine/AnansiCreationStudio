@@ -103,7 +103,7 @@ footer.standing a:hover{background:#e8a33d;color:#17141f}
 <section data-panel="launchpad" hidden><div id="dashboard-launchpad" aria-live="polite"><h2>Launchpad</h2><p class="muted">Loading live Forge Releases…</p></div></section>
 
 <section data-panel="metrics" hidden><div id="dashboard-metrics" aria-live="polite"><h2>Metrics</h2><p class="muted">Loading canonical Metrics…</p></div></section>
-<section data-panel="utilities" hidden><div id="dashboard-utilities" aria-live="polite"><h2>Utilities</h2><p class="muted">Running read-only audit…</p></div><div id="dashboard-template-builder" aria-live="polite"></div></section>
+<section data-panel="utilities" hidden><div id="dashboard-utilities" aria-live="polite"><h2>Utilities</h2><p class="muted">Running read-only audit…</p></div><div id="dashboard-template-builder" aria-live="polite"></div><div id="dashboard-template-migration" aria-live="polite"></div></section>
 </main><footer id="workspace-footer" hidden></footer>
 <script>
 const DATA={
@@ -277,7 +277,18 @@ registryCounts();
   const utilitiesScript=document.createElement('script');
   utilitiesScript.src=utilitiesBase+'utilities.js?v=20261231-template-builder1';document.body.appendChild(utilitiesScript);
   const templateBuilderScript=document.createElement('script');
-  templateBuilderScript.src=utilitiesBase+'template-builder.js?v=20261231-builder-warning1';document.body.appendChild(templateBuilderScript);
+  templateBuilderScript.src=utilitiesBase+'template-builder.js?v=20261231-builder-warning2';
+  templateBuilderScript.onload=()=>{
+    const conversionScript=document.createElement('script');
+    conversionScript.src=utilitiesBase+'template-conversion.js?v=20261231-migration-dry-run1';
+    conversionScript.onload=()=>{
+      const migrationScript=document.createElement('script');
+      migrationScript.src=utilitiesBase+'template-migration.js?v=20261231-migration-dry-run1';
+      document.body.appendChild(migrationScript);
+    };
+    document.body.appendChild(conversionScript);
+  };
+  document.body.appendChild(templateBuilderScript);
   const settingsBase=location.pathname.includes('/dashboard/')?'../settings/':'settings/';
   const settingsScript=document.createElement('script');
   settingsScript.src=settingsBase+'settings.js';document.body.appendChild(settingsScript);

@@ -308,6 +308,7 @@
     missingStandardBoxes, removalWarning, saveGuard
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  if (typeof window !== 'undefined') window.AnansiTemplateBuilder = api;
   if (typeof document === 'undefined') return;
 
   const mount = document.getElementById('dashboard-template-builder');

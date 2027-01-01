@@ -129,7 +129,7 @@ for (const file of ['index.html', 'dashboard/index.html']) {
   const html = fs.readFileSync(file, 'utf8');
   assert(html.includes('id="dashboard-template-builder"'), file);
   assert(html.includes("template-builder.css?v=20261231-template-builder1"), file);
-  assert(html.includes("template-builder.js?v=20261231-builder-warning1"), file);
+  assert(html.includes("template-builder.js?v=20261231-builder-warning2"), file);
   assert(html.includes("utilities.js?v=20261231-template-builder1"), file);
 }
 assert.equal(fs.readFileSync('index.html', 'utf8'), fs.readFileSync('dashboard/index.html', 'utf8'));
