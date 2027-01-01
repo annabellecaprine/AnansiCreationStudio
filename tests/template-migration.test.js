@@ -3,7 +3,9 @@ const assert = require('assert');
 const fs = require('fs');
 const builder = require('../utilities/template-builder.js');
 const migration = require('../utilities/template-migration.js');
-const { buildDryRunReport, reportMarkdown } = migration;
+const { buildDryRunReport, reportMarkdown, planMigration, applyPlanToRecord,
+  migrationGateState, confirmMigrationMessage, buildBackupBundle,
+  auditMigration } = migration;
 
 const components = [
   {
@@ -119,21 +121,172 @@ assert.ok(markdown.includes('fresh full backup'));
 assert.ok(markdown.includes('typed'));
 assert.ok(markdown.includes('Bradley approving'));
 
-// No-write wiring: the dry-run module must contain no record-writing
-// calls at all, and the real migration control stays disabled.
+// --- Real migration plan (pure; nothing here runs a migration) ---
+const shape = builder.defaultState();
+const plan = planMigration(components, shape);
+assert.strictEqual(plan.counts.total, 7);
+assert.strictEqual(plan.counts.toWrite, 6);
+assert.strictEqual(plan.counts.alreadyTemplateData, 1);
+assert.deepStrictEqual(plan.failures, []);
+assert.deepStrictEqual(plan.skips.map(skip => skip.id), ['already-1']);
+
+// Zoe-like clean character: Notes and Version Tag stay out of the mirror,
+// Version Tag lands as templateData metadata, unknown fields preserved.
+const zoePlan = planMigration([{
+  id: 'zoe-1', name: 'Zoe-like', category: 'character',
+  content: '## Identity & Background\nKnown.\n\n## Version Tag\nPrimary | Example\n\n' +
+    '## Appearance\nBrown coat.\n\n## Guardrails\nNever cruel.\n\n## Notes\nZoogma!',
+  futureField: { keep: true }
+}], shape);
+const zoeWrite = zoePlan.writes[0];
+assert.strictEqual(zoeWrite.templateData.versionTag, 'Primary | Example');
+assert.ok(!zoeWrite.content.includes('Version Tag'));
+assert.ok(!zoeWrite.content.includes('Primary | Example'));
+assert.ok(!zoeWrite.content.includes('Zoogma'));
+assert.ok(zoeWrite.content.includes('## Guardrails'));
+const zoeApplied = applyPlanToRecord(
+  { id: 'zoe-1', name: 'Zoe-like', category: 'character', futureField: { keep: true } },
+  zoeWrite);
+assert.deepStrictEqual(zoeApplied.futureField, { keep: true });
+assert.strictEqual(zoeApplied.templateData.notes['ACS-CHAR-NOTES'], 'Zoogma!');
+
+// Unknown heading -> Raw verbatim, flagged.
+const oddWrite = plan.writes.find(write => write.id === 'unknown-1');
+assert.ok(oddWrite.templateData.raw.includes('## Example Dialogue'));
+assert.ok(oddWrite.templateData.raw.includes('"Hello."'));
+assert.strictEqual(oddWrite.templateData.rawPopulated, true);
+assert.ok(oddWrite.content.includes('## Example Dialogue'));
+
+// Bio/Initial Raw-only templateData, content mirror is the raw body.
+const bioWrite = plan.writes.find(write => write.id === 'bio-1');
+assert.strictEqual(bioWrite.templateData.entryType, 'bio');
+assert.deepStrictEqual(bioWrite.templateData.fields, {});
+assert.strictEqual(bioWrite.content, '## Welcome\nHello there.');
+
+// Ensemble structured members/boxes preserved, not duplicated in mirror.
+const ensemble = {
+  id: 'ens-1', name: 'Crew', category: 'ensemble',
+  content: '## Summary\nA crew.\n\n## Guardrails\nNo mutiny.',
+  members: [{ id: 'zoe-1', name: 'Zoe-like', role: 'second' }],
+  memberIds: ['zoe-1'],
+  relationshipBoxes: [{ from: 'zoe-1', to: 'zoe-1', text: 'Trusts herself.' }],
+  setting: 'A ship', culture: 'Loyal', rules: 'No lies',
+  facilities: 'Galley', atmosphere: 'Warm', notes: 'Private ensemble note',
+  unknownEnsembleField: 42
+};
+const ensPlan = planMigration([ensemble], shape);
+assert.deepStrictEqual(ensPlan.failures, []);
+const ensApplied = applyPlanToRecord(ensemble, ensPlan.writes[0]);
+assert.deepStrictEqual(ensApplied.members, ensemble.members);
+assert.deepStrictEqual(ensApplied.relationshipBoxes, ensemble.relationshipBoxes);
+assert.strictEqual(ensApplied.setting, 'A ship');
+assert.strictEqual(ensApplied.unknownEnsembleField, 42);
+assert.ok(!ensApplied.content.includes('second'),
+  'structured members must not duplicate into the mirror');
+assert.ok(!ensApplied.content.includes('Private ensemble note'));
+
+// Idempotent: applying the plan then replanning writes 0.
+const migrated = components.map(component => {
+  const write = plan.writes.find(w => w.id === component.id);
+  return write ? applyPlanToRecord(component, write) : component;
+});
+const replan = planMigration(migrated, shape);
+assert.strictEqual(replan.counts.toWrite, 0);
+assert.strictEqual(replan.counts.alreadyTemplateData, 7);
+assert.deepStrictEqual(replan.failures, []);
+
+// Post-migration audit passes on the migrated set, fails loudly otherwise.
+const audit = auditMigration(report, replan.report);
+assert.strictEqual(audit.ok, true, audit.problems.join(' '));
+const badAudit = auditMigration(report, report);
+assert.strictEqual(badAudit.ok, false);
+assert.ok(badAudit.problems.some(problem => problem.includes('Already-templateData')));
+
+// Failures block: plan carries them and the gate refuses.
+const failedPlan = planMigration([
+  { id: 'bad-1', name: 'Mystery', category: 'mystery', content: '## What\nThis.' }
+], shape);
+assert.strictEqual(failedPlan.failures.length, 1);
+assert.strictEqual(
+  migrationGateState({ report: failedPlan.report }).canBackup, false);
+assert.strictEqual(
+  migrationGateState({ report: incomplete }).canBackup, false,
+  'missing Delphi Approved box blocks backup/migration');
+assert.strictEqual(
+  migrationGateState({ report: fallback }).canBackup, false,
+  'invalid/absent saved shape blocks migration');
+
+// Gate sequencing: dry -> backup -> typed MIGRATE exact.
+let gate = migrationGateState({});
+assert.strictEqual(gate.canBackup, false);
+assert.strictEqual(gate.canMigrate, false);
+gate = migrationGateState({ report });
+assert.strictEqual(gate.canBackup, true);
+assert.strictEqual(gate.canMigrate, false);
+assert.ok(gate.reasons.join(' ').includes('fresh full backup'));
+const backupInfo = {
+  filename: 'anansi-forge-pre-migration-backup-test.json',
+  exportedAt: '2026-12-31T20:48:00.000Z',
+  componentCount: report.total
+};
+gate = migrationGateState({ report, backup: backupInfo, typed: 'migrate' });
+assert.strictEqual(gate.canMigrate, false, 'typed confirmation is case-exact');
+gate = migrationGateState({ report, backup: backupInfo, typed: 'MIGRATE ' });
+assert.strictEqual(gate.canMigrate, false, 'typed confirmation is exact, no trim');
+gate = migrationGateState({ report, backup: backupInfo, typed: 'MIGRATE' });
+assert.strictEqual(gate.canMigrate, true);
+assert.strictEqual(gate.counts.toWrite, 6);
+assert.strictEqual(gate.counts.rawPopulated, 5);
+gate = migrationGateState({
+  report, backup: { ...backupInfo, componentCount: 999 }, typed: 'MIGRATE'
+});
+assert.strictEqual(gate.canMigrate, false, 'backup count mismatch blocks');
+const confirmText = confirmMigrationMessage(gate.counts, backupInfo);
+assert.ok(confirmText.includes('Records to write: 6 of 7'));
+assert.ok(confirmText.includes('Raw-populated records: 5'));
+assert.ok(confirmText.includes('preserved verbatim in Raw'));
+assert.ok(confirmText.includes('Rollback is restoring that backup in Forge'));
+
+// Backup bundle: Forge export shape + templateShapes envelope.
+const bundle = buildBackupBundle({
+  stores: {
+    vault_components: components,
+    projects: [{ id: 'p1' }],
+    identities: [{ uuid: 'i1' }]
+  },
+  savedShape: JSON.stringify(shape),
+  draftShape: null,
+  exportedAt: '2026-12-31T20:48:00.000Z'
+});
+assert.strictEqual(bundle._version, 3);
+assert.strictEqual(bundle._manifest.slim, false);
+assert.strictEqual(bundle.components.length, 7);
+assert.strictEqual(bundle.projects.length, 1);
+assert.strictEqual(bundle.identities.length, 1);
+assert.strictEqual(bundle.templateShapes.schema, 'anansi-template-shapes-backup');
+assert.ok(bundle.templateShapes.saved);
+assert.strictEqual(bundle.templateShapes.draft, null);
+const badBundle = buildBackupBundle({
+  stores: { vault_components: [] }, savedShape: '{"nope":true}', draftShape: null
+});
+assert.strictEqual(badBundle.templateShapes.saved, null);
+assert.ok(badBundle.templateShapes.warnings.length);
+
+// Wiring: gates in order, backup before enable, single transaction with
+// abort, post-migration audit, rollback instructions.
 const source = fs.readFileSync('utilities/template-migration.js', 'utf8');
-assert.ok(!/\.put\s*\(/.test(source), 'dry-run module must not put records');
-assert.ok(!/\.add\s*\(/.test(source), 'dry-run module must not add records');
-assert.ok(!/\.delete\s*\(/.test(source), 'dry-run module must not delete records');
-assert.ok(!/localStorage\.setItem/.test(source),
-  'dry-run module must not write localStorage');
-assert.ok(!/readwrite/.test(source), 'dry-run module must open readonly only');
-assert.ok(source.includes("db.transaction('vault_components', 'readonly')"));
-assert.ok(source.includes('data-migration-real disabled'));
-assert.ok(source.includes('Run real migration (disabled)'));
-assert.ok(source.includes('fresh full backup'));
-assert.ok(source.includes('typed'));
-assert.ok(source.includes('Bradley approving these dry-run counts'));
+assert.ok(source.includes("db.transaction('vault_components', 'readwrite')"));
+assert.ok(source.includes('tx.abort()'));
+assert.ok(source.includes('tx.onabort'));
+assert.ok(source.includes('applyPlanToRecord(byId.get(write.id), write)'));
+assert.ok(source.includes('auditMigration(preReport, postReport)'));
+assert.ok(source.includes('Rollback: restore'));
+assert.ok(source.includes('data-migration-backup'));
+assert.ok(source.includes('data-migration-typed'));
+assert.ok(source.includes('window.confirm(confirmMigrationMessage(g.counts, backup))'));
+assert.ok(source.includes('backup = null;'),
+  'new dry run / failure invalidates earlier backup');
+assert.ok(!source.includes('Run real migration (disabled)'));
 assert.ok(source.includes('Export report (.json)'));
 assert.ok(source.includes('Export report (.md)'));
 
@@ -147,11 +300,11 @@ assert.ok(source.includes('Export report (.md)'));
     html.indexOf('id="dashboard-template-migration"'), file);
   assert.ok(html.includes('template-builder.js?v=20261231-builder-warning2'), file);
   assert.ok(html.includes('template-conversion.js?v=20261231-migration-dry-run1'), file);
-  assert.ok(html.includes('template-migration.js?v=20261231-migration-dry-run1'), file);
+  assert.ok(html.includes('template-migration.js?v=20261231-migration-write1'), file);
   assert.ok(html.indexOf('template-builder.js') <
     html.indexOf('template-conversion.js'), file);
   assert.ok(html.indexOf('template-conversion.js') <
     html.indexOf('template-migration.js'), file);
 });
 
-console.log('template migration dry run ok');
+console.log('template migration dry run + gated write ok');
