@@ -64,12 +64,72 @@ assert.equal(saved.status, 'draft');
 assert.equal(saved.savedAt, '2026-12-31T21:00:00.000Z');
 assert.equal(saved.templates.character.savedAt, '2026-12-31T21:00:00.000Z');
 
+// Delete/Save warning incident (Dec 31): standard boxes are matched by
+// ID, so renaming keeps a box present and deleting makes it missing.
+const renamed = tb.clone(state.templates.character);
+renamed.elements.find(el => el.id === 'ACS-CHAR-GUARDRAILS').label = 'Hard Lines';
+assert.deepEqual(tb.missingStandardBoxes(renamed), []);
+const guardrailsGone = tb.clone(state.templates.character);
+guardrailsGone.elements = guardrailsGone.elements.filter(el => el.id !== 'ACS-CHAR-GUARDRAILS');
+assert.deepEqual(tb.missingStandardBoxes(guardrailsGone),
+  [{ id: 'ACS-CHAR-GUARDRAILS', label: 'Guardrails', type: 'guardrails' }]);
+assert.deepEqual(tb.missingStandardBoxes(state.templates.character), []);
+assert.deepEqual(tb.missingStandardBoxes(null), []);
+// Notes are never a standard box.
+const notesGone = tb.clone(state.templates.character);
+notesGone.elements = notesGone.elements.filter(el => el.type !== 'notes');
+assert.deepEqual(tb.missingStandardBoxes(notesGone), []);
+
+// Removal warning fires before deleting Delphi Approved / special boxes,
+// and stays silent for ordinary custom fields and dividers.
+const guardrailsEl = state.templates.character.elements.find(el => el.id === 'ACS-CHAR-GUARDRAILS');
+const warning = tb.removalWarning(guardrailsEl, state.templates.character);
+assert(warning.includes('Guardrails'), warning);
+assert(warning.includes('Delphi Approved'), warning);
+assert(warning.includes('Template incomplete'), warning);
+assert(warning.includes('dumps to Raw'), warning);
+assert(warning.includes('Export a backup first'), warning);
+const custom = tb.addElement(state.templates.character, 'text').elements.at(-1);
+assert.equal(tb.removalWarning(custom, state.templates.character), '');
+assert.equal(tb.removalWarning(divider, state.templates.character), '');
+const customSpecial = { ...guardrailsEl, id: 'AF-CUSTOM-GUARDRAILS', delphiApproved: false };
+assert(tb.removalWarning(customSpecial, state.templates.character).includes('special type'));
+
+// Save guard: complete shapes save silently; missing boxes need
+// confirmation listing entry type and labels, backup-first included.
+assert.deepEqual(tb.saveGuard(state), { needsConfirmation: false, missingByType: [], message: '' });
+const incompleteState = tb.clone(state);
+incompleteState.templates.character = guardrailsGone;
+incompleteState.templates.ensemble.elements =
+  incompleteState.templates.ensemble.elements.filter(el => el.id !== 'ACS-ENS-MEMBERS');
+const guard = tb.saveGuard(incompleteState);
+assert.equal(guard.needsConfirmation, true);
+assert.deepEqual(guard.missingByType.map(entry => entry.entryType), ['character', 'ensemble']);
+assert(guard.message.includes('Character: missing Guardrails'), guard.message);
+assert(guard.message.includes('Ensemble: missing Members'), guard.message);
+assert(guard.message.includes('Template incomplete'), guard.message);
+assert(guard.message.includes('dumps to Raw'), guard.message);
+assert(guard.message.includes('Export a backup first'), guard.message);
+
+// Wiring: confirm runs before removal and before any Save Shape write;
+// cancelling Save writes nothing and says so.
+const builderSource = fs.readFileSync('utilities/template-builder.js', 'utf8');
+const removeHandler = builderSource.slice(builderSource.indexOf("querySelectorAll('[data-remove]')"));
+assert(removeHandler.indexOf('removalWarning(') < removeHandler.indexOf('removeElement('));
+assert(removeHandler.includes('if (warning && !confirm(warning)) return;'));
+const saveHandler = builderSource.slice(builderSource.indexOf("querySelector('[data-save]')"));
+assert(saveHandler.indexOf('saveGuard(draftState)') < saveHandler.indexOf('localStorage.setItem(SAVED_KEY'));
+assert(saveHandler.includes('if (guard.needsConfirmation && !confirm(guard.message))'));
+assert(saveHandler.includes('Save cancelled. Nothing was written'));
+assert(saveHandler.includes('⚠ Template incomplete: missing Delphi Approved boxes'));
+assert(builderSource.includes('Deleting a Delphi Approved or special-type box warns first'));
+
 // Integration is targeted and identical in both static entry points.
 for (const file of ['index.html', 'dashboard/index.html']) {
   const html = fs.readFileSync(file, 'utf8');
   assert(html.includes('id="dashboard-template-builder"'), file);
   assert(html.includes("template-builder.css?v=20261231-template-builder1"), file);
-  assert(html.includes("template-builder.js?v=20261231-template-builder1"), file);
+  assert(html.includes("template-builder.js?v=20261231-builder-warning1"), file);
   assert(html.includes("utilities.js?v=20261231-template-builder1"), file);
 }
 assert.equal(fs.readFileSync('index.html', 'utf8'), fs.readFileSync('dashboard/index.html', 'utf8'));

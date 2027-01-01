@@ -135,9 +135,7 @@
       errors.push('Raw field must be present, locked, and fixed at the bottom.');
     }
     if (ENTRY_TYPES.includes(template.entryType)) {
-      const defaults = defaultTemplate(template.entryType).elements.filter(el => el.delphiApproved);
-      const present = new Set(elements.filter(el => el.kind === 'field').map(el => el.id));
-      const missing = defaults.filter(el => !present.has(el.id));
+      const missing = missingStandardBoxes(template);
       if (missing.length) warnings.push(`Template incomplete for Delphi: missing ${missing.map(el => el.label).join(', ')}.`);
     }
     return { errors, warnings };
@@ -157,6 +155,59 @@
       result.warnings.forEach(warning => warnings.push(`${ENTRY_LABELS[type]}: ${warning}`));
     });
     return { errors, warnings };
+  }
+
+  // Standard boxes are the default Delphi Approved fields for an entry
+  // type, matched by ID so renaming a label never counts as missing.
+  // Notes are private working space, never a standard box.
+  function missingStandardBoxes(template) {
+    if (!template || !ENTRY_TYPES.includes(template.entryType)) return [];
+    const present = new Set((Array.isArray(template.elements) ? template.elements : [])
+      .filter(el => el && el.kind === 'field').map(el => el.id));
+    return defaultTemplate(template.entryType).elements
+      .filter(el => el.delphiApproved && el.type !== 'notes' && !present.has(el.id))
+      .map(el => ({ id: el.id, label: el.label, type: el.type }));
+  }
+
+  // Warning shown BEFORE a Delphi Approved or special-type field is
+  // removed. Ordinary custom fields and dividers return '' so removal
+  // friction stays targeted at the boxes that carry meaning.
+  function removalWarning(element, template) {
+    if (!element || element.kind !== 'field') return '';
+    const special = SPECIAL_TYPES.includes(element.type);
+    if (!element.delphiApproved && !special) return '';
+    const entryLabel = template && ENTRY_LABELS[template.entryType]
+      ? ENTRY_LABELS[template.entryType] : 'this';
+    const kinds = [
+      element.delphiApproved ? 'a Delphi Approved box' : '',
+      special ? `the once-only ${element.type} special type` : ''
+    ].filter(Boolean).join(' and ');
+    return `Remove “${element.label}” from the ${entryLabel} template?\n\n` +
+      `This is ${kinds}. Records using this template become Template incomplete for Delphi. ` +
+      `Content stored in this box has nowhere mapped to go under the new shape: on migration, ` +
+      `or when a record is saved under the new shape, it dumps to Raw.\n\n` +
+      `Export a backup first if you have not already. Remove it anyway?`;
+  }
+
+  // Save Shape guard: saving a state with missing standard boxes needs
+  // explicit confirmation first. Pure decision helper; the caller owns
+  // confirm() and must write nothing when the user cancels.
+  function saveGuard(state) {
+    const missingByType = ENTRY_TYPES
+      .map(type => ({
+        entryType: type,
+        label: ENTRY_LABELS[type],
+        missing: missingStandardBoxes(state && state.templates && state.templates[type])
+      }))
+      .filter(entry => entry.missing.length);
+    if (!missingByType.length) return { needsConfirmation: false, missingByType, message: '' };
+    const lines = missingByType.map(entry =>
+      `${entry.label}: missing ${entry.missing.map(box => box.label).join(', ')}`);
+    const message = `Save this shape with missing Delphi Approved boxes?\n\n${lines.join('\n')}\n\n` +
+      `Records using these templates become Template incomplete for Delphi, and content in the ` +
+      `missing boxes dumps to Raw on migration or when saved under the new shape.\n\n` +
+      `Export a backup first if you have not already. Save anyway?`;
+    return { needsConfirmation: true, missingByType, message };
   }
 
   function canAddType(template, type) {
@@ -253,7 +304,8 @@
   const api = {
     SCHEMA, VERSION, ENTRY_TYPES, ENTRY_LABELS, SPECIAL_TYPES, FIELD_TYPES, SIZES,
     clone, defaultTemplate, defaultState, validateTemplate, validateState,
-    canAddType, addElement, moveElement, removeElement, exportShape, importShape, saveShape
+    canAddType, addElement, moveElement, removeElement, exportShape, importShape, saveShape,
+    missingStandardBoxes, removalWarning, saveGuard
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof document === 'undefined') return;
@@ -350,6 +402,9 @@
         Categories switch forms. Elements add boxes or headers. Labels, order, sizes, guidance, and headers are presentation;
         prefixed IDs and special types carry meaning. Appearance, Relationships, Members, and Guardrails are once-only.
         Notes are private and never compiled. Raw is locked at the bottom. Bio and Initial Message are Raw-only.
+        Deleting a Delphi Approved or special-type box warns first, and Save Shape warns again if standard boxes are
+        missing: records become Template incomplete and content in a missing box dumps to Raw on migration or when
+        saved under the new shape. Export a backup before removing standard boxes.
         Save Shape saves this draft definition only; Export Shape downloads JSON for validation or sharing.</div>` : ''}
       <div class="tb-tabs" role="tablist" aria-label="Template entry types">
         ${ENTRY_TYPES.map(type => `<button type="button" role="tab" aria-selected="${type === currentType}" class="${type === currentType ? 'on' : ''}" data-type="${type}">${ENTRY_LABELS[type]}</button>`).join('')}
@@ -414,10 +469,13 @@
       );
     });
     mount.querySelectorAll('[data-remove]').forEach(button => {
-      button.onclick = () => replaceTemplate(
-        removeElement(currentTemplate(), Number(button.dataset.remove)),
-        'Removed from draft shape only.'
-      );
+      button.onclick = () => {
+        const template = currentTemplate();
+        const index = Number(button.dataset.remove);
+        const warning = removalWarning(template.elements[index], template);
+        if (warning && !confirm(warning)) return;
+        replaceTemplate(removeElement(template, index), 'Removed from draft shape only.');
+      };
     });
     mount.querySelectorAll('[data-edit]').forEach(input => {
       const eventName = input.type === 'checkbox' || input.tagName === 'SELECT' ? 'change' : 'input';
@@ -437,10 +495,23 @@
       });
     });
     mount.querySelector('[data-save]').onclick = () => {
+      const guard = saveGuard(draftState);
+      if (guard.needsConfirmation && !confirm(guard.message)) {
+        status = 'Save cancelled. Nothing was written; current saved shape unchanged.';
+        render();
+        return;
+      }
       try {
         savedState = saveShape(draftState, currentType);
         localStorage.setItem(SAVED_KEY, JSON.stringify(savedState));
         status = `✓ ${ENTRY_LABELS[currentType]} shape saved as draft definition. Live records unchanged.`;
+        if (guard.needsConfirmation) {
+          const missing = guard.missingByType
+            .map(entry => `${entry.label}: ${entry.missing.map(box => box.label).join(', ')}`)
+            .join('; ');
+          status += ` ⚠ Template incomplete: missing Delphi Approved boxes (${missing}). ` +
+            'Content in missing boxes dumps to Raw on migration or when saved under this shape.';
+        }
       } catch (error) { status = `Save refused: ${error.message}`; }
       render();
     };
