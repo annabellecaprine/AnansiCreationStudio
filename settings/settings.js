@@ -6,16 +6,241 @@
   const TOOLS=['Forge','Workbench','Gallery','Composer','Writer'];
   const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   let notice='';
+  // Slice D state: one mutable copy each, updated in place so acting
+  // on a key never re-sorts or re-renders the list under the operator.
+  let guestState=[],receiptState=[],
+    killState={active:false,message:'',updatedAt:0};
+  let receiptFilter=load('anansi-guest-receipt-filter','');
+  const pauseMsg=v=>String(v??'')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'').slice(0,280);
   const hash=async s=>{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));
     return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');};
   const secretGen=()=>{const a=new Uint8Array(24);crypto.getRandomValues(a);
     return 'anansi_'+btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+
+  /* Slice D: visibility + kill switch. Acting updates the card/item
+     in place — the list never re-sorts or vanishes under the operator;
+     only an explicit Sync now / re-render redraws the panel. */
+  function guestCardHtml(g,i){
+    const expired=new Date(g.expiresAt)<new Date();
+    const status=g.revoked?'· <strong>Revoked</strong>'+(g.autoRevoked?' (auto — IP change)':'')
+      :g.manualPause?'· <strong>⏸ Paused by operator</strong>'+(g.paused?' · <strong>⏸ IP change too</strong>':'')
+      :g.paused?'· <strong>⏸ Paused — IP change</strong>'
+      :expired?'· <strong>Expired</strong>':'· Active';
+    return `<strong>${esc(g.username)}</strong> · ${esc((g.scopes||[]).join(', '))}
+        · expires ${new Date(g.expiresAt).toLocaleDateString()} · used ${g.usedJobs||0}/${g.allowance??'∞'}
+        ${status}
+        ${g.manualPause&&g.manualPause.message?`<br><span class="muted">Guest sees: “${esc(g.manualPause.message)}”</span>`:''}
+        <br><span class="muted">IP binding: ${esc(g.ipPolicy?.mode||'off')}${g.ipPolicy&&g.ipPolicy.mode!=='off'?' · quiet '+esc(g.ipPolicy.quietMinutes??60)+' min':''}${g.boundIp?' · bound '+esc(g.boundIp):''}${g.lastSeenAt?' · last seen '+esc(new Date(g.lastSeenAt).toLocaleString()):''}${g.paused?' · '+esc(g.paused.boundIp||'')+' → '+esc(g.paused.seenIp||''):''}</span>
+        <br><span class="muted">Bounds: ${g.bounds?esc((g.bounds.ratePerHour>0?g.bounds.ratePerHour+'/hour':'unlimited rate')+' · '+(g.bounds.sizePreset||'standard')+' size · queue '+(g.bounds.queueDepth??3)+(g.bounds.quietHours?.enabled?' · quiet '+g.bounds.quietHours.start+'–'+g.bounds.quietHours.end:'')):'unlimited (existing key)'}</span>
+        <br>${(g.paused||g.manualPause)&&!g.revoked?`<button data-gk-reenable="${i}">▶ Re-enable (clear pauses, reset binding)</button> `:''}${!g.revoked&&!g.manualPause?`<button data-gk-pause="${i}">⏸ Pause</button> `:''}${!g.revoked&&g.manualPause?`<button data-gk-resume="${i}">▶ Resume</button> <button data-gk-pause-msg="${i}">✎ Edit pause message</button> `:''}<button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button>`;
+  }
+  function updateGuestCard(i){
+    const card=mount.querySelector('[data-gk-card="'+i+'"]');
+    if(!card||!guestState[i])return;
+    card.innerHTML=guestCardHtml(guestState[i],i);
+    wireGuestCardButtons(card,i);
+  }
+  function markAttentionResolved(i){
+    const btn=mount.querySelector('[data-attn-reenable="'+i+'"]');
+    const item=btn&&btn.closest('[data-attn-item]');
+    if(item&&guestState[i]){item.className='muted';
+      item.textContent='✓ '+guestState[i].username+
+        ' re-enabled — pauses cleared, next request binds fresh.';}
+  }
+  function reenableGuest(i){
+    const g=guestState[i];if(!g)return;
+    g.ipResetAt=Date.now();g.paused=null;g.manualPause=null;
+    g.boundIp=null;g.lastSeenAt=null;
+    save('anansi-guest-keys',guestState);updateGuestCard(i);
+    markAttentionResolved(i);syncGuests(false);
+  }
+  function pauseGuest(i){
+    const g=guestState[i];if(!g)return;
+    const msg=prompt('Pause '+g.username+
+      '? Optional message shown to the guest (280 characters, blank for none):','');
+    if(msg===null)return;
+    g.manualPause={message:pauseMsg(msg),updatedAt:Date.now()};
+    save('anansi-guest-keys',guestState);updateGuestCard(i);syncGuests(false);
+  }
+  function resumeGuest(i){
+    const g=guestState[i];if(!g)return;
+    g.manualPause=null; // IP pause, if any, still stands until Re-enable
+    save('anansi-guest-keys',guestState);updateGuestCard(i);syncGuests(false);
+  }
+  function editPauseMessage(i){
+    const g=guestState[i];if(!g||!g.manualPause)return;
+    const msg=prompt('Message shown to '+g.username+
+      ' while paused (280 characters, blank for none):',g.manualPause.message||'');
+    if(msg===null)return;
+    g.manualPause={message:pauseMsg(msg),updatedAt:Date.now()};
+    save('anansi-guest-keys',guestState);updateGuestCard(i);syncGuests(false);
+  }
+  function wireGuestCardButtons(scope,i){
+    if(!scope)return;
+    const on=(sel,fn)=>{const b=scope.querySelector(sel);if(b)b.onclick=fn;};
+    on('[data-gk-reenable]',()=>reenableGuest(i));
+    on('[data-gk-pause]',()=>pauseGuest(i));
+    on('[data-gk-resume]',()=>resumeGuest(i));
+    on('[data-gk-pause-msg]',()=>editPauseMessage(i));
+    on('[data-gk-regen]',async()=>{
+      if(prompt('Type REGENERATE')!=='REGENERATE')return;
+      const g=guestState[i];const secret=secretGen();
+      g.secretHash=await hash(secret);g.fingerprint=g.secretHash.slice(0,8);
+      g.revoked=false;g.paused=null;g.manualPause=null;g.boundIp=null;
+      save('anansi-guest-keys',guestState);render();
+      const el=document.getElementById('gkSecret');
+      if(el)el.innerHTML='Copy once for <strong>'+esc(g.username)+'</strong>: <code>'+secret+'</code> — never shown again.';
+      syncGuests(false);});
+    on('[data-gk-revoke]',()=>{
+      if(prompt('Type REVOKE')!=='REVOKE')return;
+      guestState[i].revoked=true;save('anansi-guest-keys',guestState);
+      render();syncGuests(false);});
+  }
+  function drawKillSwitch(){
+    const el=document.getElementById('gkKillSwitch');if(!el)return;
+    const active=killState.active===true;
+    el.innerHTML=`<div class="card" ${active?'style="border-color:#e86a6a"':''}>
+      <strong>${active?'⏸ All guests paused':'⏸ Pause all guests'}</strong>
+      <span class="muted">${active?'Every guest request is refused plainly; your own generation is unaffected.'
+        :'Kill switch for training nights or incidents; your own generation is unaffected.'}</span>
+      ${active&&killState.message?`<br><span>Guest sees: “${esc(killState.message)}”</span>`:''}
+      <br><label>Message <input id="gkKillMsg" maxlength="280" autocomplete="off"
+        placeholder="e.g. GPU is training tonight — back at 7 AM" style="width:320px"
+        value="${esc(killState.message||'')}"></label>
+      <button id="gkKillToggle">${active?'▶ Resume all guests':'⏸ Pause all guests'}</button>
+      ${active?'<button id="gkKillMsgSave">✎ Update message</button>':''}</div>`;
+    document.getElementById('gkKillToggle').onclick=()=>{
+      const msg=pauseMsg(document.getElementById('gkKillMsg').value);
+      killState={active:!active,message:active?killState.message:msg,
+        updatedAt:Date.now()};
+      save('anansi-guest-kill-switch',killState);drawKillSwitch();
+      syncGuests(false);};
+    const saveBtn=document.getElementById('gkKillMsgSave');
+    if(saveBtn)saveBtn.onclick=()=>{
+      killState={active:true,
+        message:pauseMsg(document.getElementById('gkKillMsg').value),
+        updatedAt:Date.now()};
+      save('anansi-guest-kill-switch',killState);drawKillSwitch();
+      syncGuests(false);};
+  }
+  function drawAttention(){
+    const el=document.getElementById('gkAttention');if(!el)return;
+    const GV=window.AnansiGuestVisibility;
+    if(!GV){el.innerHTML='<p class="muted">Loading attention panel…</p>';return;}
+    const syncCfg=load('anansi-transport-sync',{});
+    const sinceMs=syncCfg.attentionSince?Date.parse(syncCfg.attentionSince)
+      :(syncCfg.lastSync?Date.parse(syncCfg.lastSync):0);
+    const panel=GV.deriveAttention({guests:guestState,receipts:receiptState,
+      sinceMs:sinceMs||0,nowMs:Date.now()});
+    if(panel.quiet){el.innerHTML='<p class="muted">✓ Nothing needs attention.</p>';return;}
+    const line=item=>{
+      if(item.kind==='ip-paused')return `⏸ <strong>${esc(item.username)}</strong> paused — IP change ${esc(item.boundIp||'')} → ${esc(item.seenIp||'')} <button data-attn-reenable="${item.index}">▶ Re-enable</button>`;
+      if(item.kind==='auto-revoked')return `⛔ <strong>${esc(item.username)}</strong> auto-revoked — IP change${item.at?' · '+esc(new Date(item.at).toLocaleString()):''}`;
+      if(item.kind==='bound-refusals')return `🚧 <strong>${esc(item.username)}</strong> ${item.count} bound refusal${item.count===1?'':'s'} in the last 24h`;
+      if(item.kind==='allowance-exhausted')return `🎟 <strong>${esc(item.username)}</strong> allowance exhausted (${item.allowance}/${item.allowance} used)`;
+      return `🎟 <strong>${esc(item.username)}</strong> allowance low — ${item.remaining} of ${item.allowance} left`;
+    };
+    el.innerHTML='<div class="card"><strong>👀 Needs attention</strong>'+
+      panel.items.map(item=>`<div data-attn-item>${line(item)}</div>`).join('')+'</div>';
+    el.querySelectorAll('[data-attn-reenable]').forEach(b=>
+      b.onclick=()=>reenableGuest(Number(b.dataset.attnReenable)));
+  }
+  function receiptHtml(r){
+    if(r.audit){
+      const icon=r.audit==='ip-auto-revoke'?'⛔':r.audit==='bound-refusal'?'🚧'
+        :r.audit==='manual-resume'?'▶':'⏸';
+      const detail=r.audit==='bound-refusal'?('bound: '+esc(r.bound||''))
+        :(r.boundIp||r.seenIp)?(esc(r.boundIp||'')+' → '+esc(r.seenIp||'')):'';
+      return `<div class="card"><strong>${icon} ${esc(r.guest||'All guests')}</strong> · ${esc(r.outcome||r.audit)}
+        ${r.message?`<br><span class="muted">Guest sees: “${esc(r.message)}”</span>`:''}
+        <br><span class="muted">${detail?detail+' · ':''}${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''} · no allowance consumed</span></div>`;
+    }
+    return `<div class="card"><strong>${esc(r.guest)}</strong> · ${esc(r.lane||'')} · ${esc(r.executable||'')}
+        <br>“${esc(String(r.prompt||'').slice(0,120))}”
+        <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')} · ${r.termsHash?'terms '+esc(String(r.termsHash).slice(0,8))+' ('+esc(r.termsVersion||'')+')':'terms: none'}${r.sourceIp?' · from '+esc(r.sourceIp):''}${r.ipReboundFrom?' · rebound from '+esc(r.ipReboundFrom):''}</span></div>`;
+  }
+  function drawReceipts(){
+    const list=document.getElementById('gkReceiptsList'),
+      select=document.getElementById('gkReceiptFilter');
+    if(!list)return;
+    const GV=window.AnansiGuestVisibility;
+    if(select&&GV&&document.activeElement!==select){
+      const names=GV.receiptGuests(receiptState,guestState);
+      if(receiptFilter&&!names.includes(receiptFilter))receiptFilter='';
+      select.innerHTML='<option value="">All guests</option>'+names.map(n=>
+        `<option value="${esc(n)}" ${n===receiptFilter?'selected':''}>${esc(n)}</option>`).join('');
+    }
+    const filtered=GV?GV.filterReceipts(receiptState,receiptFilter):receiptState;
+    list.innerHTML=filtered.length?filtered.slice(-20).reverse().map(receiptHtml).join('')
+      :'<p class="muted">'+(receiptFilter?'No receipts for '+esc(receiptFilter)+'.'
+        :'No receipts yet — sync with Transport to pull the ledger.')+'</p>';
+  }
+  /* Sync split: Dashboard authoritative for definitions (incl. manual
+     pause); Transport authoritative for binding/usage/receipts and
+     the persisted kill switch. Newer updatedAt wins for kill/manual
+     mirrors, so a stale Dashboard can never un-pause anyone. */
+  async function syncGuests(rerender){
+    const urlEl=document.getElementById('gkSyncUrl'),
+      tokenEl=document.getElementById('gkSyncToken');
+    const prevCfg=load('anansi-transport-sync',{});
+    const cfg={url:(urlEl?.value||prevCfg.url||'').trim().replace(/\/$/,''),
+      token:tokenEl?.value??prevCfg.token??''};
+    const status=document.getElementById('gkSyncStatus');
+    if(!cfg.url||!cfg.token){if(status)status.textContent='○ Auto-sync not configured — manual export still works.';return false;}
+    save('anansi-transport-sync',{...prevCfg,...cfg});
+    if(status)status.textContent='● Syncing with Transport…';
+    try{
+      const r=await fetch(cfg.url+'/v1/admin/guest-sync',{method:'POST',
+        headers:{Authorization:'Bearer '+cfg.token,'Content-Type':'application/json'},
+        body:JSON.stringify({guestKillSwitch:killState,
+          guests:guestState.map(g=>({username:g.username,scopes:g.scopes,
+          expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
+          ipPolicy:g.ipPolicy||undefined,bounds:g.bounds||undefined,
+          ipResetAt:g.ipResetAt||undefined,manualPause:g.manualPause||null,
+          secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))})});
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok)throw new Error(data.message||data.error||('HTTP '+r.status));
+      for(const tg of data.guests||[]){const g=guestState.find(x=>x.username===tg.username);
+        if(!g)continue;
+        g.usedJobs=tg.usage?.jobs??g.usedJobs;
+        g.boundIp=tg.ipBinding?.ip||null;g.lastSeenAt=tg.ipBinding?.lastSeenAt||null;
+        g.paused=tg.paused||null;g.autoRevoked=tg.autoRevoked||null;
+        if(tg.manualPause&&(!g.manualPause||
+           (tg.manualPause.updatedAt||0)>(g.manualPause.updatedAt||0)))
+          g.manualPause=tg.manualPause;
+        if(!tg.manualPause&&g.manualPause&&
+           (tg.ipResetAppliedAt||0)>=(g.manualPause.updatedAt||0))
+          g.manualPause=null; // cleared by a re-enable elsewhere
+        if(tg.revoked&&tg.autoRevoked)g.revoked=true;}
+      save('anansi-guest-keys',guestState);
+      receiptState=data.receipts||[];
+      save('anansi-guest-receipts',receiptState);
+      if(data.guestKillSwitch&&
+         (data.guestKillSwitch.updatedAt||0)>(killState.updatedAt||0)){
+        killState=data.guestKillSwitch;
+        save('anansi-guest-kill-switch',killState);
+        if(!rerender&&document.activeElement?.id!=='gkKillMsg')drawKillSwitch();
+      }
+      save('anansi-transport-sync',{...prevCfg,...cfg,
+        lastSync:data.syncedAt||new Date().toISOString(),
+        // Explicit Sync now acknowledges the panel: auto-revokes since
+        // the previous sync show until the next explicit refresh.
+        attentionSince:rerender?(prevCfg.lastSync||new Date(0).toISOString())
+          :prevCfg.attentionSince});
+      if(rerender){notice='✓ Synced with Transport — usage + receipts current, revocations live.';render();}
+      else{const st=document.getElementById('gkSyncStatus');if(st)st.textContent='✓ Synced '+new Date().toLocaleTimeString()+' — usage + receipts pulled.';}
+      return true;
+    }catch(e){const st=document.getElementById('gkSyncStatus');if(st)st.textContent='⚠ Sync failed: '+e.message+' — definitions saved locally, export still works.';return false;}
+  }
   function render(){
     const pool=load('anansi-llm-pool',[]), guests=load('anansi-guest-keys',[]),
       syncCfg=load('anansi-transport-sync',{url:'http://127.0.0.1:8767',token:''}),
       receipts=load('anansi-guest-receipts',[]),
       root=localStorage.getItem('anansi-document-root')||'',
       sched=load('anansi-release-schedule',{days:[4],autoPublic:true});
+    guestState=guests;receiptState=receipts;
+    killState=load('anansi-guest-kill-switch',{active:false,message:'',updatedAt:0});
     mount.innerHTML=`<h2>⚙ Settings</h2>
     <p class="muted">You own the studio. You issue the keys. Even the studio doesn't keep a readable copy.</p>
     ${notice?`<p class="metrics-note">${esc(notice)}</p>`:''}
@@ -52,6 +277,8 @@ node transport/courier.js</pre></div>
     <div class="card"><h3>🧪 Engine Profiles</h3><div id="epRoot"><p class="muted">Loading Engine Profiles…</p></div></div>
     <div class="card"><h3>🔑 Guest Keys</h3>
       <p class="muted">Let someone borrow your computer's generation power for a limited time. Copy-once secrets, hash-only storage. Library Sharing: Coming Soon.</p>
+      <div id="gkKillSwitch"></div>
+      <div id="gkAttention"></div>
       <p><label>Guest Label <input id="gkLabel" placeholder="Who is this for?" autocomplete="off"></label></p>
       <fieldset><legend>Engine Permissions</legend>
         <label><input type="radio" name="gkEngine" value="image.generate"> Gallery · Krea</label>
@@ -99,18 +326,10 @@ node transport/courier.js</pre></div>
       <p><label>Transport URL <input id="gkSyncUrl" value="${esc(syncCfg.url||'http://127.0.0.1:8767')}" autocomplete="off"></label>
       <label>Master token <input id="gkSyncToken" type="password" value="${esc(syncCfg.token||'')}" autocomplete="off" placeholder="ANANSI_TRANSPORT_TOKEN"></label></p>
       <p><button id="gkSyncNow">🔄 Sync now</button> <span id="gkSyncStatus" class="muted">${syncCfg.lastSync?'Last synced '+esc(new Date(syncCfg.lastSync).toLocaleString()):'Not synced yet — set URL + master token, then Sync now. Changes auto-sync once configured.'}</span></p></div>
-      <div>${guests.length?guests.map((g,i)=>`<div class="card"><strong>${esc(g.username)}</strong> · ${esc((g.scopes||[]).join(', '))}
-        · expires ${new Date(g.expiresAt).toLocaleDateString()} · used ${g.usedJobs||0}/${g.allowance??'∞'}
-        ${g.revoked?'· <strong>Revoked</strong>'+(g.autoRevoked?' (auto — IP change)':''):g.paused?'· <strong>⏸ Paused — IP change</strong>':new Date(g.expiresAt)<new Date()?'· <strong>Expired</strong>':'· Active'}
-        <br><span class="muted">IP binding: ${esc(g.ipPolicy?.mode||'off')}${g.ipPolicy&&g.ipPolicy.mode!=='off'?' · quiet '+esc(g.ipPolicy.quietMinutes??60)+' min':''}${g.boundIp?' · bound '+esc(g.boundIp):''}${g.lastSeenAt?' · last seen '+esc(new Date(g.lastSeenAt).toLocaleString()):''}${g.paused?' · '+esc(g.paused.boundIp||'')+' → '+esc(g.paused.seenIp||''):''}</span>
-        <br><span class="muted">Bounds: ${g.bounds?esc((g.bounds.ratePerHour>0?g.bounds.ratePerHour+'/hour':'unlimited rate')+' · '+(g.bounds.sizePreset||'standard')+' size · queue '+(g.bounds.queueDepth??3)+(g.bounds.quietHours?.enabled?' · quiet '+g.bounds.quietHours.start+'–'+g.bounds.quietHours.end:'')):'unlimited (existing key)'}</span>
-        <br>${g.paused&&!g.revoked?`<button data-gk-reenable="${i}">▶ Re-enable (reset binding)</button> `:''}<button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button></div>`).join(''):'<p class="muted">No guest keys yet.</p>'}</div></div>
+      <div>${guests.length?guests.map((g,i)=>`<div class="card" data-gk-card="${i}">${guestCardHtml(g,i)}</div>`).join(''):'<p class="muted">No guest keys yet.</p>'}</div></div>
     <div class="card"><h3>🧾 Guest Receipts</h3>
-      ${receipts.length?receipts.slice(-20).reverse().map(r=>r.audit?`<div class="card"><strong>${r.audit==='ip-auto-revoke'?'⛔':r.audit==='bound-refusal'?'🚧':'⏸'} ${esc(r.guest)}</strong> · ${esc(r.outcome||r.audit)}
-        <br><span class="muted">${r.audit==='bound-refusal'?('bound: '+esc(r.bound||'')):(esc(r.boundIp||'')+' → '+esc(r.seenIp||''))} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''} · no allowance consumed</span></div>`
-        :`<div class="card"><strong>${esc(r.guest)}</strong> · ${esc(r.lane||'')} · ${esc(r.executable||'')}
-        <br>“${esc(String(r.prompt||'').slice(0,120))}”
-        <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')} · ${r.termsHash?'terms '+esc(String(r.termsHash).slice(0,8))+' ('+esc(r.termsVersion||'')+')':'terms: none'}${r.sourceIp?' · from '+esc(r.sourceIp):''}${r.ipReboundFrom?' · rebound from '+esc(r.ipReboundFrom):''}</span></div>`).join(''):'<p class="muted">No receipts yet — sync with Transport to pull the ledger.</p>'}
+      <p><label>Filter by guest <select id="gkReceiptFilter"></select></label></p>
+      <div id="gkReceiptsList"></div>
     </div>
     <div class="card"><h3>💾 Backup / Exports</h3>
       <p>Slim backup of Studio settings, per-tool exports live in each tool. API keys and guest secrets are never included.</p>
@@ -266,40 +485,15 @@ node transport/courier.js</pre></div>
       el.textContent=check?check.warning:'';};
     window.__anansiPassUrlWarn=passUrlWarn;
     $('gkPassUrl').addEventListener('input',passUrlWarn);passUrlWarn();
-    const syncGuests=async(rerender)=>{
-      const cfg={url:($('gkSyncUrl')?.value||'').trim().replace(/\/$/,''),token:$('gkSyncToken')?.value||''};
-      const status=document.getElementById('gkSyncStatus'); // fresh: render() may have replaced it
-      if(!cfg.url||!cfg.token){if(status)status.textContent='○ Auto-sync not configured — manual export still works.';return false;}
-      save('anansi-transport-sync',cfg);
-      if(status)status.textContent='● Syncing with Transport…';
-      try{
-        const r=await fetch(cfg.url+'/v1/admin/guest-sync',{method:'POST',
-          headers:{Authorization:'Bearer '+cfg.token,'Content-Type':'application/json'},
-          body:JSON.stringify({guests:guests.map(g=>({username:g.username,scopes:g.scopes,
-            expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
-            ipPolicy:g.ipPolicy||undefined,bounds:g.bounds||undefined,ipResetAt:g.ipResetAt||undefined,
-            secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))})});
-        const data=await r.json().catch(()=>({}));
-        if(!r.ok)throw new Error(data.message||data.error||('HTTP '+r.status));
-        for(const tg of data.guests||[]){const g=guests.find(x=>x.username===tg.username);
-          if(!g)continue;
-          g.usedJobs=tg.usage?.jobs??g.usedJobs;
-          // Transport-authoritative binding/pause state mirrors locally;
-          // an auto-revoke must stick so the next sync cannot resurrect it.
-          g.boundIp=tg.ipBinding?.ip||null;g.lastSeenAt=tg.ipBinding?.lastSeenAt||null;
-          g.paused=tg.paused||null;g.autoRevoked=tg.autoRevoked||null;
-          if(tg.revoked&&tg.autoRevoked)g.revoked=true;}
-        save('anansi-guest-keys',guests);
-        save('anansi-guest-receipts',data.receipts||[]);
-        save('anansi-transport-sync',{...cfg,lastSync:data.syncedAt||new Date().toISOString()});
-        if(rerender){notice='✓ Synced with Transport — usage + receipts current, revocations live.';render();}
-        else{const st=document.getElementById('gkSyncStatus');if(st)st.textContent='✓ Synced '+new Date().toLocaleTimeString()+' — usage + receipts pulled.';}
-        return true;
-      }catch(e){const st=document.getElementById('gkSyncStatus');if(st)st.textContent='⚠ Sync failed: '+e.message+' — definitions saved locally, export still works.';return false;}
-    };
     $('gkSyncNow').onclick=()=>syncGuests(true);
     $('gkSyncUrl').onchange=$('gkSyncToken').onchange=()=>save('anansi-transport-sync',
-      {url:$('gkSyncUrl').value.trim(),token:$('gkSyncToken').value});
+      {...load('anansi-transport-sync',{}),
+       url:$('gkSyncUrl').value.trim(),token:$('gkSyncToken').value});
+    drawKillSwitch();drawAttention();drawReceipts();
+    guestState.forEach((g,i)=>
+      wireGuestCardButtons(mount.querySelector('[data-gk-card="'+i+'"]'),i));
+    $('gkReceiptFilter').onchange=e=>{receiptFilter=e.target.value;
+      save('anansi-guest-receipt-filter',receiptFilter);drawReceipts();};
     const createGuest=async()=>{
       const name=$('gkLabel').value.trim();
       if(!name){alert('Guest Label required');return null;}
@@ -318,7 +512,7 @@ node transport/courier.js</pre></div>
           queueDepth:Math.max(1,Number($('gkQueue').value)||3),
           quietHours:{enabled:$('gkQuietOn').checked,
             start:$('gkQuietStart').value||'23:00',end:$('gkQuietEnd').value||'07:00'}},
-        secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false};
+        manualPause:null,secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false};
       guests.push(rec);save('anansi-guest-keys',guests);
       return {rec,secret};};
     $('gkCreate').onclick=async()=>{const made=await createGuest();if(!made)return;
@@ -352,19 +546,14 @@ node transport/courier.js</pre></div>
       $('gkSecret').innerHTML='🎟 Guest pass downloaded for <strong>'+esc(made.rec.username)+'</strong>. '+
         'Passphrase (share separately, shown once, never stored): <code>'+esc(phrase)+'</code>';
       syncGuests(false);};
-    $('gkExport').onclick=()=>{const data={guests:guests.map(g=>({username:g.username,scopes:g.scopes,
+    $('gkExport').onclick=()=>{const data={guestKillSwitch:killState,
+      guests:guests.map(g=>({username:g.username,scopes:g.scopes,
       expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
       usage:{jobs:g.usedJobs||0},ipPolicy:g.ipPolicy||undefined,bounds:g.bounds||undefined,
+      manualPause:g.manualPause||null,
       secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))};
       const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
       a.download='transport-guests.json';a.click();URL.revokeObjectURL(a.href);};
-    mount.querySelectorAll('[data-gk-regen]').forEach(b=>b.onclick=async()=>{
-      if(prompt('Type REGENERATE')!=='REGENERATE')return;
-      const g=guests[b.dataset.gkRegen];const secret=secretGen();
-      g.secretHash=await hash(secret);g.fingerprint=g.secretHash.slice(0,8);g.revoked=false;
-      save('anansi-guest-keys',guests);render();
-      $('gkSecret').innerHTML='Copy once for <strong>'+esc(g.username)+'</strong>: <code>'+secret+'</code> — never shown again.';
-      syncGuests(false);});
     mount.querySelectorAll('[data-gk-revoke]').forEach(b=>b.onclick=()=>{
       if(prompt('Type REVOKE')!=='REVOKE')return;
       guests[b.dataset.gkRevoke].revoked=true;save('anansi-guest-keys',guests);render();syncGuests(false);});
@@ -401,6 +590,11 @@ node transport/courier.js</pre></div>
       notice='Purged: '+s.join(', ')+'.';render();};
   }
   render();
+  if(!window.AnansiGuestVisibility){
+    const base=location.pathname.includes('/dashboard/')?'../settings/':'settings/';
+    const s=document.createElement('script');s.src=base+'guest-visibility.js';
+    s.onload=()=>{drawAttention();drawReceipts();};
+    document.body.appendChild(s);}
   if(!window.AnansiGuestPass){
     const base=location.pathname.includes('/dashboard/')?'../settings/':'settings/';
     const s=document.createElement('script');s.src=base+'guest-pass.js';

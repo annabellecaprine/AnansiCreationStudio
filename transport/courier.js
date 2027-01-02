@@ -40,6 +40,54 @@ function sourceIp(req,trustForwarded){
   }
   return normalizeIp(req.socket&&req.socket.remoteAddress);
 }
+/* Visibility + kill switch (Slice D, Bradley Jan 2 2027): manual
+   per-key pause is a Dashboard definition (Transport enforces); the
+   global kill switch is Transport-persisted state the Dashboard
+   toggle syncs down, guarded by updatedAt so a stale Dashboard sync
+   can never clear a newer kill. Both carry an optional operator
+   message (280 chars, plain text) shown verbatim to the guest after
+   the plain paused line; IP-auto-pause keeps the generic message.
+   Checked before IP binding, bounds, and allowance; refusals are
+   plain and consume no allowance. Owner generation is unaffected. */
+function normalizePauseMessage(v){
+  if(v==null)return "";
+  return String(v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,"")
+    .slice(0,280);
+}
+function normalizeManualPause(v){
+  if(!v||typeof v!=="object")return null;
+  return {message:normalizePauseMessage(v.message),
+    updatedAt:Number(v.updatedAt)||0};
+}
+function normalizeKillSwitch(v){
+  if(!v||typeof v!=="object")return {active:false,message:"",updatedAt:0};
+  return {active:v.active===true,message:normalizePauseMessage(v.message),
+    updatedAt:Number(v.updatedAt)||0};
+}
+function pausedMessage(plain,message){
+  const m=normalizePauseMessage(message);
+  return m?plain+"\n"+m:plain;
+}
+/* Returns null, or a plain refusal {error,message} when the kill
+   switch or a manual pause blocks this guest. Kill switch first:
+   it is the operator's "stop everything" intent. */
+function guestPauseRefusal(store,rec){
+  const kill=normalizeKillSwitch(store&&store.guestKillSwitch);
+  if(kill.active)return {error:"guests-paused",
+    message:pausedMessage(
+      "Guest generation is paused. Contact the operator.",kill.message)};
+  if(rec&&rec.manualPause)return {error:"guest-paused",
+    message:pausedMessage(
+      "This guest pass is paused. Contact the operator.",
+      rec.manualPause.message)};
+  return null;
+}
+function pushAudit(store,entry){
+  store.receipts=store.receipts||[];
+  const at=new Date().toISOString();
+  store.receipts.push(Object.assign({jobId:null,prompt:"",
+    submittedAt:at,finishedAt:at,durationMs:0,allowanceConsumed:0},entry));
+}
 /* Check (and mutate) binding for an authenticated guest request.
    Returns {ok:true,event?} or {ok:false,error,message} with a plain
    refusal that leaks no addresses. Audit entries land in receipts. */
@@ -168,7 +216,7 @@ function createGuest(store,opts){
     expiresAt:opts.expiresAt||new Date(Date.now()+7*864e5).toISOString(),
     createdAt:new Date().toISOString(),revoked:false,
     ipPolicy:normalizeIpPolicy(opts.ipPolicy,{mode:"pause",quietMinutes:60}),
-    ipBinding:null,paused:null,bounds:normalizeBounds(opts.bounds),jobTimes:[],
+    ipBinding:null,paused:null,manualPause:null,bounds:normalizeBounds(opts.bounds),jobTimes:[],
     secretHash:hashSecret(secret),fingerprint:fingerprint(secret),
     usage:{jobs:0},allowance:opts.allowance||{jobs:50}};
   store.guests=store.guests||[];store.guests.push(rec);
@@ -180,7 +228,7 @@ function regenerate(store,username){
   if(!r)return null;
   const secret="anansi_"+crypto.randomBytes(24).toString("base64url");
   r.secretHash=hashSecret(secret);r.fingerprint=fingerprint(secret);r.revoked=false;
-  r.ipBinding=null;r.paused=null; // new credential, fresh binding
+  r.ipBinding=null;r.paused=null;r.manualPause=null; // new credential, fresh binding
   return {record:publicRecord(r),secret};
 }
 function revoke(store,username){const r=(store.guests||[]).find(g=>g.username===username);
@@ -210,13 +258,70 @@ const FIXED_IMAGE_EXECUTABLE={registryEntryId:"krea2-turbo-local-comfyui-gallery
 const GUEST_CAPS={maxBodyBytes:256*1024,maxPromptChars:4000,maxDimension:1536,
   maxMegapixels:2,submissionsPerMinute:6,concurrency:1,retentionMs:24*3600*1000};
 const TERMINAL=new Set(["succeeded","failed","cancelled"]);
+/* Manual pause is a Dashboard definition; absent field = untouched
+   (pre-Slice-D Dashboard / existing keys unaffected). Transitions
+   and message edits audit once; re-syncing the same state is a
+   no-op, so auto-sync cannot spam the ledger. */
+function applyManualPause(store,rec,d,clearedThrough){
+  if(!("manualPause" in d))return;
+  let incoming=normalizeManualPause(d.manualPause);
+  if(incoming&&clearedThrough&&incoming.updatedAt<=clearedThrough)incoming=null;
+  const current=rec.manualPause||null;
+  const remaining=(rec.allowance.jobs??Infinity)-(rec.usage?rec.usage.jobs:0);
+  if(incoming&&!current){
+    rec.manualPause={message:incoming.message,updatedAt:incoming.updatedAt,
+      at:new Date().toISOString()};
+    pushAudit(store,{audit:"manual-pause",guest:rec.username,
+      fingerprint:rec.fingerprint,outcome:"paused by operator",
+      message:incoming.message||null,allowanceRemaining:remaining});
+  }else if(!incoming&&current){
+    rec.manualPause=null;
+    pushAudit(store,{audit:"manual-resume",guest:rec.username,
+      fingerprint:rec.fingerprint,outcome:"resumed by operator",
+      allowanceRemaining:remaining});
+  }else if(incoming&&current&&incoming.updatedAt>current.updatedAt){
+    const changed=incoming.message!==current.message;
+    rec.manualPause={message:incoming.message,updatedAt:incoming.updatedAt,
+      at:current.at||new Date().toISOString()};
+    if(changed)pushAudit(store,{audit:"manual-pause-message",
+      guest:rec.username,fingerprint:rec.fingerprint,
+      outcome:"pause message updated",message:incoming.message||null,
+      allowanceRemaining:remaining});
+  }
+}
+/* Kill switch: Transport-persisted, Dashboard toggle syncs down.
+   Absent field = untouched; stale updatedAt = ignored, so an old
+   Dashboard state can never silently un-pause every guest. */
+function applyKillSwitch(store,incomingRaw){
+  if(incomingRaw==null||typeof incomingRaw!=="object")return;
+  const incoming=normalizeKillSwitch(incomingRaw);
+  const current=normalizeKillSwitch(store.guestKillSwitch);
+  if(incoming.updatedAt<=current.updatedAt&&
+     (incoming.active!==current.active||incoming.message!==current.message))
+    return; // stale toggle loses to the persisted state
+  if(incoming.active===current.active&&incoming.message===current.message){
+    store.guestKillSwitch={active:current.active,message:current.message,
+      updatedAt:Math.max(current.updatedAt,incoming.updatedAt)};
+    return;
+  }
+  store.guestKillSwitch=incoming;
+  // Audit toggles and message edits while active; staging a message
+  // while inactive is not an event guests can see.
+  if(incoming.active!==current.active||incoming.active)
+    pushAudit(store,{audit:"kill-switch",guest:null,fingerprint:null,
+      outcome:incoming.active
+        ?(current.active?"kill-switch message updated":"all guests paused")
+        :"all guests resumed",
+      message:incoming.active?(incoming.message||null):null,
+      allowanceRemaining:null});
+}
 /* Auto-sync (Bradley, Jan 1 2027): Dashboard key DEFINITIONS are
    authoritative (create/revoke/regenerate/expiry/allowance/scopes/hash);
    Transport USAGE + receipts + job ownership are authoritative and are
    never overwritten by a sync push. Hash only — a plaintext secret in a
    sync payload is refused outright. Guests absent from the Dashboard
    definitions are revoked (not deleted) so receipts/usage survive. */
-function syncGuestDefinitions(store,definitions){
+function syncGuestDefinitions(store,definitions,opts){
   if(!Array.isArray(definitions))return{ok:false,error:"guests array required"};
   const seen=new Set();
   for(const d of definitions){
@@ -252,23 +357,40 @@ function syncGuestDefinitions(store,definitions){
       Object.assign(existing,def); // usage/binding untouched: Transport wins
       if(policy&&policy.mode==="off")existing.paused=null;
       // Operator re-enable: reset timestamp newer than last applied
-      // clears pause + binding; next request binds fresh.
+      // clears BOTH pauses (IP + manual) + binding; next request
+      // binds fresh. A manual pause stamped at/before the reset is
+      // the one being cleared and is not re-applied from this payload.
       const resetAt=Number(d.ipResetAt)||0;
-      if(resetAt>(existing.ipResetAppliedAt||0)){
+      const resetApplied=resetAt>(existing.ipResetAppliedAt||0);
+      if(resetApplied){
         existing.ipResetAppliedAt=resetAt;
         existing.paused=null;existing.ipBinding=null;
+        if(existing.manualPause){
+          existing.manualPause=null;
+          pushAudit(store,{audit:"manual-resume",guest:existing.username,
+            fingerprint:existing.fingerprint,
+            outcome:"resumed — re-enable cleared pauses",
+            allowanceRemaining:(existing.allowance.jobs??Infinity)-existing.usage.jobs});
+        }
       }
+      applyManualPause(store,existing,d,resetApplied?resetAt:0);
     }
-    else store.guests.push(Object.assign({createdAt:d.createdAt||new Date().toISOString(),
-      usage:{jobs:0},ipBinding:null,paused:null,jobTimes:[],
-      ipResetAppliedAt:Number(d.ipResetAt)||0},def));
+    else{
+      const rec=Object.assign({createdAt:d.createdAt||new Date().toISOString(),
+        usage:{jobs:0},ipBinding:null,paused:null,manualPause:null,jobTimes:[],
+        ipResetAppliedAt:Number(d.ipResetAt)||0},def);
+      store.guests.push(rec);
+      applyManualPause(store,rec,d,0);
+    }
   }
   for(const g of store.guests)if(!seen.has(g.username))g.revoked=true;
+  if(opts&&"guestKillSwitch" in opts)applyKillSwitch(store,opts.guestKillSwitch);
   return{ok:true,syncedAt:new Date().toISOString()};
 }
 function syncPullPayload(store){
   return{ok:true,syncedAt:new Date().toISOString(),
     guests:(store.guests||[]).map(g=>{const{secretHash,...pub}=g;return pub;}),
+    guestKillSwitch:normalizeKillSwitch(store.guestKillSwitch),
     receipts:store.receipts||[]};
 }
 /* Browser access (Bradley rehearsal, Jan 1 2027): Gallery sends
@@ -469,7 +591,7 @@ function createServer(store,ownerToken,storePath,opts){
         if(req.method!=="POST")return send(405,{error:"method-not-allowed"});
         let payload;try{payload=JSON.parse(body.toString("utf8")||"{}");}
         catch(e){return send(400,{error:"invalid-json"});}
-        const merged=syncGuestDefinitions(store,payload.guests);
+        const merged=syncGuestDefinitions(store,payload.guests,payload);
         if(!merged.ok)return send(400,{error:"sync-refused",message:merged.error});
         prune();persist();
         console.log("transport guest sync definitions="+(payload.guests||[]).length);
@@ -485,6 +607,9 @@ function createServer(store,ownerToken,storePath,opts){
       const guest=a.guest;prune();
       const ip=sourceIp(req,opts.trustForwardedIp===true);
       const rec=store.guests.find(g=>g.username===guest.username);
+      // Slice D: kill switch + manual pause before IP/bounds/allowance.
+      const pauseRefusal=guestPauseRefusal(store,rec);
+      if(pauseRefusal)return send(403,pauseRefusal);
       const bind=checkIpBinding(store,rec,ip);
       if(bind.event||bind.audit)persist();
       if(!bind.ok)return send(403,{error:bind.error,message:bind.message});
@@ -552,4 +677,5 @@ if(require.main===module){
 module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,
   fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,GUEST_CAPS,guestJobRefusal,
   syncGuestDefinitions,syncPullPayload,normalizeIpPolicy,normalizeIp,sourceIp,
-  checkIpBinding,normalizeBounds,checkBounds,quietHoursState,SIZE_PRESETS};
+  checkIpBinding,normalizeBounds,checkBounds,quietHoursState,SIZE_PRESETS,
+  normalizePauseMessage,normalizeManualPause,normalizeKillSwitch,guestPauseRefusal};

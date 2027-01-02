@@ -417,3 +417,157 @@ console.log("transport guest-key tests ok");
   srv.close();down.close();
   console.log("transport resource bounds slice C tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
+
+/* Slice D visibility + kill switch: manual pause, global pause,
+   messages, audit, persistence, enforcement order. */
+(async()=>{
+  const http=require("http"),fs=require("fs"),os=require("os"),path=require("path");
+  const down=http.createServer((req,res)=>{const cs=[];
+    req.on("data",c=>cs.push(c));req.on("end",()=>{
+      res.writeHead(req.method==="POST"?202:200,{"content-type":"application/json"});
+      res.end(JSON.stringify({jobId:"j",state:"running",ok:true}));});});
+  await new Promise(r=>down.listen(0,"127.0.0.1",r));
+  const routes={"/image/":{port:down.address().port,scope:"image.generate",lane:"image",tag:"🖼"}};
+  const storePath=path.join(os.tmpdir(),"anansi-slice-d-"+process.pid+".json");
+  const store={};
+  const bob=t.createGuest(store,{username:"bob",scopes:["image.generate"],
+    allowance:{jobs:10},ipPolicy:{mode:"pause",quietMinutes:60}});
+  const amy=t.createGuest(store,{username:"amy",scopes:["image.generate"],
+    allowance:{jobs:10},ipPolicy:{mode:"off",quietMinutes:60}});
+  let srv=t.createServer(store,"master",storePath,{routes,trustForwardedIp:true});
+  await new Promise(r=>srv.listen(0,"127.0.0.1",r));
+  let port=srv.address().port;
+  const job=(secret,id,ip)=>fetch("http://127.0.0.1:"+port+"/image/v1/jobs",
+    {method:"POST",headers:{Authorization:"Bearer "+secret,
+      "Content-Type":"application/json","cf-connecting-ip":ip||"10.0.0.1"},
+     body:JSON.stringify({jobId:id,capability:"image.generate",
+       selection:{registryEntryId:t.FIXED_IMAGE_EXECUTABLE.registryEntryId},
+       package:{intent:{prompt:"a wombat"},render:{takeCount:1}}})});
+  const finish=id=>{if(store.guestJobs[id])store.guestJobs[id].state="succeeded";};
+  const rec=u=>store.guests.find(g=>g.username===u);
+  const def=(g,secret,over)=>Object.assign({username:g.username,
+    scopes:["image.generate"],expiresAt:new Date(Date.now()+864e5).toISOString(),
+    allowance:{jobs:10},ipPolicy:g.ipPolicy,
+    secretHash:t.hashSecret(secret),fingerprint:g.fingerprint,revoked:false},over||{});
+  const sync=(over,opts)=>t.syncGuestDefinitions(store,[
+    def(rec("bob"),bob.secret,(over||{}).bob),
+    def(rec("amy"),amy.secret,(over||{}).amy)],opts||{});
+  // Baseline generation works.
+  let r=await job(bob.secret,"d1");assert.equal(r.status,202);finish("d1");
+  // Manual pause via sync definition, with message.
+  let stamp=Date.now();
+  assert.equal(sync({bob:{manualPause:{message:"GPU is training tonight — back at 7 AM",
+    updatedAt:stamp}}}).ok,true);
+  assert.ok(rec("bob").manualPause,"manual pause applied");
+  let audit=store.receipts.filter(x=>x.audit==="manual-pause"&&x.guest==="bob");
+  assert.equal(audit.length,1,"pause audit line");
+  assert.equal(audit[0].message,"GPU is training tonight — back at 7 AM",
+    "message on audit line");
+  // Re-sync same state: no duplicate audit.
+  sync({bob:{manualPause:{message:"GPU is training tonight — back at 7 AM",
+    updatedAt:stamp}}});
+  assert.equal(store.receipts.filter(x=>x.audit==="manual-pause").length,1,
+    "auto-sync cannot spam pause audit");
+  // Enforcement: plain line + verbatim message, no allowance, before IP
+  // (different IP while manually paused must not IP-pause the key).
+  const usedBefore=rec("bob").usage.jobs;
+  r=await job(bob.secret,"d2","10.9.9.9");
+  assert.equal(r.status,403);
+  let body=await r.json();
+  assert.equal(body.error,"guest-paused");
+  assert.ok(body.message.startsWith("This guest pass is paused. Contact the operator."));
+  assert.ok(body.message.includes("GPU is training tonight — back at 7 AM"),
+    "operator message verbatim after plain line");
+  assert.equal(rec("bob").usage.jobs,usedBefore,"paused refusal consumes nothing");
+  assert.equal(rec("bob").paused,null,"manual pause checked before IP binding");
+  // Amy unaffected by Bob's pause.
+  r=await job(amy.secret,"d3");assert.equal(r.status,202);finish("d3");
+  // Edit message while paused: guests see new text, still paused, audit.
+  sync({bob:{manualPause:{message:"Back at 8 AM instead",updatedAt:stamp+1000}}});
+  assert.ok(rec("bob").manualPause,"edit does not unpause");
+  assert.ok(store.receipts.some(x=>x.audit==="manual-pause-message"&&
+    x.message==="Back at 8 AM instead"),"message edit audit");
+  r=await job(bob.secret,"d4");
+  assert.equal(r.status,403);
+  assert.ok((await r.json()).message.includes("Back at 8 AM instead"));
+  // Message cap enforced server-side.
+  sync({bob:{manualPause:{message:"x".repeat(400),updatedAt:stamp+2000}}});
+  assert.equal(rec("bob").manualPause.message.length,280,"280 cap in Transport");
+  // Resume clears manual pause only; audit; generation works again.
+  sync({bob:{manualPause:null}});
+  assert.equal(rec("bob").manualPause,null);
+  assert.ok(store.receipts.some(x=>x.audit==="manual-resume"&&x.guest==="bob"));
+  r=await job(bob.secret,"d5");assert.equal(r.status,202);finish("d5");
+  // Absent manualPause field (old Dashboard) leaves pause untouched.
+  sync({bob:{manualPause:{message:"hold",updatedAt:stamp+3000}}});
+  sync({});
+  assert.ok(rec("bob").manualPause,"absent field never unpauses");
+  // Re-enable clears BOTH manual and IP pause.
+  rec("bob").paused={at:new Date().toISOString(),boundIp:"10.0.0.1",
+    seenIp:"10.0.0.2",reason:"ip-change"};
+  sync({bob:{manualPause:{message:"hold",updatedAt:stamp+3000},
+    ipResetAt:stamp+4000}});
+  assert.equal(rec("bob").manualPause,null,"re-enable clears manual pause");
+  assert.equal(rec("bob").paused,null,"re-enable clears IP pause");
+  r=await job(bob.secret,"d6","10.0.0.2");assert.equal(r.status,202);finish("d6");
+  // Kill switch on: every guest refused with message, owner unaffected.
+  const killStamp=Date.now()+10000;
+  // Through the real admin endpoint: handler must pass the kill
+  // switch through and persist it to the store file.
+  const killRes=await fetch("http://127.0.0.1:"+port+"/v1/admin/guest-sync",
+    {method:"POST",headers:{Authorization:"Bearer master",
+      "Content-Type":"application/json"},
+     body:JSON.stringify({guestKillSwitch:{active:true,
+       message:"Training night",updatedAt:killStamp},
+       guests:[def(rec("bob"),bob.secret),def(rec("amy"),amy.secret)]})});
+  assert.equal(killRes.status,200,"admin sync accepts kill switch");
+  assert.equal((await killRes.json()).guestKillSwitch.active,true,
+    "sync response mirrors kill switch");
+  assert.equal(store.guestKillSwitch.active,true);
+  assert.ok(store.receipts.some(x=>x.audit==="kill-switch"&&
+    x.outcome==="all guests paused"&&x.message==="Training night"),
+    "kill toggle audit with message");
+  r=await job(bob.secret,"d7");
+  assert.equal(r.status,403);
+  body=await r.json();
+  assert.equal(body.error,"guests-paused");
+  assert.ok(body.message.includes("Training night"));
+  r=await job(amy.secret,"d8");assert.equal(r.status,403,"all guests blocked");
+  const ownerRes=await fetch("http://127.0.0.1:"+port+"/image/v1/health",
+    {headers:{Authorization:"Bearer master"}});
+  assert.equal(ownerRes.status,200,"owner generation unaffected by kill switch");
+  // Stale Dashboard sync cannot clear the kill switch.
+  sync({},{guestKillSwitch:{active:false,message:"",updatedAt:killStamp-5000}});
+  assert.equal(store.guestKillSwitch.active,true,"stale toggle ignored");
+  // Absent kill field leaves it untouched; pull payload reports it.
+  sync({});
+  assert.equal(store.guestKillSwitch.active,true,"absent field untouched");
+  assert.equal(t.syncPullPayload(store).guestKillSwitch.active,true,
+    "pull mirrors kill switch to Dashboard");
+  // Persistence: restart from the store file, still paused.
+  srv.close();
+  const reloaded=JSON.parse(fs.readFileSync(storePath,"utf8"));
+  assert.equal(reloaded.guestKillSwitch.active,true,"kill switch persisted");
+  srv=t.createServer(reloaded,"master",storePath,{routes,trustForwardedIp:true});
+  await new Promise(r2=>srv.listen(0,"127.0.0.1",r2));
+  port=srv.address().port;
+  r=await job(bob.secret,"d9");
+  assert.equal(r.status,403,"kill switch survives Transport restart");
+  // Message edit while active, then resume all.
+  t.syncGuestDefinitions(reloaded,[
+    def(reloaded.guests[0],bob.secret),def(reloaded.guests[1],amy.secret)],
+    {guestKillSwitch:{active:true,message:"Almost done",updatedAt:killStamp+1000}});
+  assert.ok(reloaded.receipts.some(x=>x.audit==="kill-switch"&&
+    x.outcome==="kill-switch message updated"),"kill message edit audit");
+  t.syncGuestDefinitions(reloaded,[
+    def(reloaded.guests[0],bob.secret),def(reloaded.guests[1],amy.secret)],
+    {guestKillSwitch:{active:false,message:"Almost done",updatedAt:killStamp+2000}});
+  assert.equal(reloaded.guestKillSwitch.active,false);
+  assert.ok(reloaded.receipts.some(x=>x.audit==="kill-switch"&&
+    x.outcome==="all guests resumed"),"resume-all audit");
+  r=await job(bob.secret,"d10","10.0.0.2"); // bound IP from d6
+  assert.equal(r.status,202,"guests generate again after kill switch off");
+  srv.close();down.close();
+  try{fs.unlinkSync(storePath);}catch(e){}
+  console.log("transport visibility + kill switch slice D tests ok");
+})().catch(e=>{console.error(e);process.exit(1);});
