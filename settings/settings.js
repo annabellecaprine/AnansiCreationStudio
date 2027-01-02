@@ -63,7 +63,14 @@ node transport/courier.js</pre></div>
         <label><input type="radio" name="gkWork" value="jobs" checked> <input id="gkJobs" type="number" value="10" min="1" style="width:70px"> Jobs</label>
         <label><input type="radio" name="gkWork" value="unlimited"> Unlimited</label></fieldset>
       <div class="card"><strong>Permission preview</strong><p id="gkPreview"></p></div>
+      <fieldset><legend>🎟 Guest pass (optional)</legend>
+        <p class="muted">An encrypted pass file carrying the credentials and the terms, opened with a passphrase you share separately. The guest imports it and Gallery configures itself — no copy-paste secrets.</p>
+        <p><label>Transport URL <input id="gkPassUrl" value="${esc(load('anansi-guest-pass-url','http://127.0.0.1:8767/image'))}" autocomplete="off" style="width:260px"></label></p>
+        <p><label>Operator notes (appended to terms) <input id="gkPassNotes" placeholder="e.g. Daytime only, please" autocomplete="off" style="width:260px"></label></p>
+        <p><label>Pass passphrase <input id="gkPassPhrase" autocomplete="off" placeholder="generated on create if blank"></label>
+        <span class="muted">Shown once in the result, never stored.</span></p></fieldset>
       <p><button id="gkCreate">🔑 Create guest key</button>
+      <button id="gkCreatePass">🎟 Create key + download guest pass</button>
       <button id="gkExport">⬇ Export Transport guest store</button></p>
       <p id="gkSecret"></p>
       <div class="card"><strong>🔄 Transport auto-sync</strong>
@@ -78,7 +85,7 @@ node transport/courier.js</pre></div>
     <div class="card"><h3>🧾 Guest Receipts</h3>
       ${receipts.length?receipts.slice(-20).reverse().map(r=>`<div class="card"><strong>${esc(r.guest)}</strong> · ${esc(r.lane||'')} · ${esc(r.executable||'')}
         <br>“${esc(String(r.prompt||'').slice(0,120))}”
-        <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')}</span></div>`).join(''):'<p class="muted">No receipts yet — sync with Transport to pull the ledger.</p>'}
+        <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')} · ${r.termsHash?'terms '+esc(String(r.termsHash).slice(0,8))+' ('+esc(r.termsVersion||'')+')':'terms: none'}</span></div>`).join(''):'<p class="muted">No receipts yet — sync with Transport to pull the ledger.</p>'}
     </div>
     <div class="card"><h3>💾 Backup / Exports</h3>
       <p>Slim backup of Studio settings, per-tool exports live in each tool. API keys and guest secrets are never included.</p>
@@ -246,19 +253,43 @@ node transport/courier.js</pre></div>
     $('gkSyncNow').onclick=()=>syncGuests(true);
     $('gkSyncUrl').onchange=$('gkSyncToken').onchange=()=>save('anansi-transport-sync',
       {url:$('gkSyncUrl').value.trim(),token:$('gkSyncToken').value});
-    $('gkCreate').onclick=async()=>{const name=$('gkLabel').value.trim();
-      if(!name)return alert('Guest Label required');
+    const createGuest=async()=>{
+      const name=$('gkLabel').value.trim();
+      if(!name){alert('Guest Label required');return null;}
       const eng=mount.querySelector('[name=gkEngine]:checked').value;
       const scopes=eng==='both'?['image.generate','song.generate']:[eng];
       const hours=Number(mount.querySelector('[name=gkExp]:checked').value);
       const unlimited=mount.querySelector('[name=gkWork]:checked').value==='unlimited';
       const secret=secretGen();
-      guests.push({username:name,scopes,expiresAt:Date.now()+hours*3600000,
+      const rec={username:name,scopes,expiresAt:Date.now()+hours*3600000,
         allowance:unlimited?null:Number($('gkJobs').value)||10,usedJobs:0,
-        secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false});
-      save('anansi-guest-keys',guests);
+        secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false};
+      guests.push(rec);save('anansi-guest-keys',guests);
+      return {rec,secret};};
+    $('gkCreate').onclick=async()=>{const made=await createGuest();if(!made)return;
       notice='';render();
-      $('gkSecret').innerHTML='Copy once for <strong>'+esc(name)+'</strong>: <code>'+secret+'</code> — never shown again.';
+      $('gkSecret').innerHTML='Copy once for <strong>'+esc(made.rec.username)+'</strong>: <code>'+made.secret+'</code> — never shown again.';
+      syncGuests(false);};
+    $('gkCreatePass').onclick=async()=>{
+      const GP=window.AnansiGuestPass;
+      if(!GP)return alert('Guest pass module unavailable — reload Settings.');
+      const url=$('gkPassUrl').value.trim(),notes=$('gkPassNotes').value;
+      let phrase=$('gkPassPhrase').value.trim()||GP.generatePassphrase();
+      const made=await createGuest();if(!made)return;
+      save('anansi-guest-pass-url',url);
+      const lane=made.rec.scopes.includes('image.generate')?'image':'song';
+      const termsText=GP.renderTerms({label:made.rec.username,lane,
+        expiresAt:made.rec.expiresAt,allowance:made.rec.allowance,operatorNotes:notes});
+      const envelope=await GP.encryptPass({label:made.rec.username,transportUrl:url,lane,
+        guestSecret:made.secret,expiresAt:new Date(made.rec.expiresAt).toISOString(),
+        allowance:made.rec.allowance,terms:{text:termsText}},phrase);
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(envelope,null,2)],{type:'application/json'}));
+      a.download=made.rec.username.replace(/[^a-z0-9_-]+/gi,'-')+'.anansipass';a.click();
+      URL.revokeObjectURL(a.href);
+      notice='';render();
+      $('gkSecret').innerHTML='🎟 Guest pass downloaded for <strong>'+esc(made.rec.username)+'</strong>. '+
+        'Passphrase (share separately, shown once, never stored): <code>'+esc(phrase)+'</code>';
       syncGuests(false);};
     $('gkExport').onclick=()=>{const data={guests:guests.map(g=>({username:g.username,scopes:g.scopes,
       expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
@@ -304,4 +335,8 @@ node transport/courier.js</pre></div>
       notice='Purged: '+s.join(', ')+'.';render();};
   }
   render();
+  if(!window.AnansiGuestPass){
+    const base=location.pathname.includes('/dashboard/')?'../settings/':'settings/';
+    const s=document.createElement('script');s.src=base+'guest-pass.js';
+    document.body.appendChild(s);}
 })();

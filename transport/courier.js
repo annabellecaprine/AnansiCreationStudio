@@ -226,6 +226,8 @@ function createServer(store,ownerToken,storePath,opts){
         registryEntryId:FIXED_IMAGE_EXECUTABLE.registryEntryId,
         prompt:String(job.package.intent.prompt), // operator-visible by decision
         submittedAt,finishedAt:null,durationMs:null,outcome:"accepted",
+        termsHash:/^[0-9a-f]{64}$/i.test((job.terms||{}).hash||"")?job.terms.hash.toLowerCase():null,
+        termsVersion:typeof (job.terms||{}).version==="string"?job.terms.version.slice(0,64):null,
         allowanceConsumed:1,
         allowanceRemaining:(rec.allowance.jobs??Infinity)-rec.usage.jobs});
       persist();
