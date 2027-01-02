@@ -79,6 +79,88 @@ function checkIpBinding(store,rec,ip,nowMs){
   return {ok:false,error:"guest-paused",audit,
     message:"This guest pass is paused. Contact the operator."};
 }
+/* Resource bounds (Slice C, Bradley Jan 2 2027): per-key rate / size /
+   prompt / queue / quiet-hours ceilings so one guest key cannot
+   monopolize the GPU. Dashboard definitions authoritative for bounds;
+   Transport authoritative for usage windows. Records without bounds
+   (existing keys) are unlimited by Slice C — only the legacy global
+   GUEST_CAPS safety ceilings apply — until the operator edits them.
+   Refusals never consume allowance and land as audit lines. */
+const SIZE_PRESETS={portrait:1.1,standard:1.2,large:2,unlimited:null};
+function normalizeBounds(v){
+  if(!v||typeof v!=="object")return null;
+  const num=(x,d,max)=>{const n=Number(x);
+    return Number.isFinite(n)&&n>=0?Math.min(n,max):d;};
+  const preset=Object.prototype.hasOwnProperty.call(SIZE_PRESETS,v.sizePreset)
+    ?v.sizePreset:"standard";
+  const qh=(v.quietHours&&typeof v.quietHours==="object")?v.quietHours:{};
+  const hhmm=x=>/^([01]\d|2[0-3]):[0-5]\d$/.test(String(x||""))?String(x):null;
+  return {ratePerHour:num(v.ratePerHour,20,10000),
+    sizePreset:preset,
+    maxMegapixels:preset==="unlimited"?null:SIZE_PRESETS[preset],
+    promptChars:num(v.promptChars,4000,100000),
+    queueDepth:Math.max(1,num(v.queueDepth,3,100)),
+    quietHours:{enabled:qh.enabled===true,
+      start:hhmm(qh.start)||"23:00",end:hhmm(qh.end)||"07:00"}};
+}
+function quietHoursState(qh,nowMs){
+  if(!qh||!qh.enabled)return {quiet:false};
+  const d=new Date(nowMs),mins=d.getHours()*60+d.getMinutes();
+  const toMin=x=>{const[a,b]=x.split(":").map(Number);return a*60+b;};
+  const start=toMin(qh.start),end=toMin(qh.end);
+  const quiet=start===end?false:(start<end?(mins>=start&&mins<end)
+    :(mins>=start||mins<end));
+  if(!quiet)return {quiet:false};
+  const resume=new Date(d);resume.setSeconds(0,0);
+  resume.setHours(Math.floor(end/60),end%60);
+  if(resume.getTime()<=nowMs)resume.setDate(resume.getDate()+1);
+  return {quiet:true,resumeAt:resume.toISOString(),
+    resumeLabel:resume.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})};
+}
+/* Pure bound check for a parsed guest job. ctx: {nowMs, activeJobs,
+   recentJobTimes[]}. Returns null when within bounds, else
+   {bound,error,message,retryAfterMinutes?}. Size is enforced only
+   when measurable from render width/height or megapixels — absent
+   dimensions fall back to the fixed lane's own defaults, never guessed. */
+function checkBounds(bounds,job,ctx){
+  const b=normalizeBounds(bounds);if(!b)return null;
+  const now=ctx&&ctx.nowMs||Date.now();
+  const q=quietHoursState(b.quietHours,now);
+  if(q.quiet)return {bound:"quiet-hours",error:"guest-quiet-hours",
+    message:"Outside guest hours — generation resumes at "+q.resumeLabel+".",
+    resumeAt:q.resumeAt};
+  const pkg=job.package||{},prompt=String((pkg.intent||{}).prompt||"");
+  if(b.promptChars>0&&prompt.length>b.promptChars)
+    return {bound:"prompt-length",error:"guest-prompt-too-long",
+      message:"That prompt is above this pass's ceiling ("+
+        b.promptChars.toLocaleString()+" characters)."};
+  const render=pkg.render||{};
+  let mp=null;
+  const w=Number(render.width),h=Number(render.height);
+  if(Number.isFinite(w)&&Number.isFinite(h)&&w>0&&h>0)mp=w*h/1e6;
+  if(render.megapixels!=null&&Number.isFinite(Number(render.megapixels)))
+    mp=Math.max(mp||0,Number(render.megapixels));
+  if(b.maxMegapixels!=null&&mp!=null&&mp>b.maxMegapixels)
+    return {bound:"image-size",error:"guest-image-too-large",
+      message:"That image size is above this pass's ceiling ("+
+        b.sizePreset+" ~"+b.maxMegapixels+" MP)."};
+  if(ctx&&ctx.activeJobs!=null&&ctx.activeJobs>=b.queueDepth)
+    return {bound:"queue-depth",error:"guest-queue-full",
+      message:"This pass already has "+b.queueDepth+
+        " jobs in line — wait for one to finish."};
+  if(b.ratePerHour>0&&ctx&&Array.isArray(ctx.recentJobTimes)){
+    const inWindow=ctx.recentJobTimes.filter(t=>now-t<3600000).sort((x,y)=>x-y);
+    if(inWindow.length>=b.ratePerHour){
+      const retryMs=inWindow[0]+3600000-now;
+      const retryMin=Math.max(1,Math.ceil(retryMs/60000));
+      return {bound:"rate",error:"guest-rate-limited",
+        message:"Rate limit reached — try again in "+retryMin+
+          (retryMin===1?" minute.":" minutes."),
+        retryAfterMinutes:retryMin};
+    }
+  }
+  return null;
+}
 function createGuest(store,opts){
   const secret="anansi_"+crypto.randomBytes(24).toString("base64url");
   const rec={username:opts.username,label:opts.label||opts.username,
@@ -86,7 +168,7 @@ function createGuest(store,opts){
     expiresAt:opts.expiresAt||new Date(Date.now()+7*864e5).toISOString(),
     createdAt:new Date().toISOString(),revoked:false,
     ipPolicy:normalizeIpPolicy(opts.ipPolicy,{mode:"pause",quietMinutes:60}),
-    ipBinding:null,paused:null,
+    ipBinding:null,paused:null,bounds:normalizeBounds(opts.bounds),jobTimes:[],
     secretHash:hashSecret(secret),fingerprint:fingerprint(secret),
     usage:{jobs:0},allowance:opts.allowance||{jobs:50}};
   store.guests=store.guests||[];store.guests.push(rec);
@@ -163,6 +245,9 @@ function syncGuestDefinitions(store,definitions){
     // key) leaves policy untouched — existing keys stay Off.
     const policy=normalizeIpPolicy(d.ipPolicy,null);
     if(policy)def.ipPolicy=policy;
+    // Bounds likewise: absent = existing key stays unlimited.
+    const bounds=normalizeBounds(d.bounds);
+    if(bounds)def.bounds=bounds;
     if(existing){
       Object.assign(existing,def); // usage/binding untouched: Transport wins
       if(policy&&policy.mode==="off")existing.paused=null;
@@ -175,7 +260,7 @@ function syncGuestDefinitions(store,definitions){
       }
     }
     else store.guests.push(Object.assign({createdAt:d.createdAt||new Date().toISOString(),
-      usage:{jobs:0},ipBinding:null,paused:null,
+      usage:{jobs:0},ipBinding:null,paused:null,jobTimes:[],
       ipResetAppliedAt:Number(d.ipResetAt)||0},def));
   }
   for(const g of store.guests)if(!seen.has(g.username))g.revoked=true;
@@ -291,18 +376,41 @@ function createServer(store,ownerToken,storePath,opts){
     if(existing)return send(404,{error:"job-not-found"}); // someone else's id: indistinguishable
     if(rec.usage.jobs>=(rec.allowance.jobs??Infinity))
       return send(403,{error:"allowance-exhausted"});
-    const now=Date.now(),times=(submitTimes.get(guest.username)||[]).filter(t=>now-t<60000);
+    const now=(opts.now?opts.now():Date.now());
+    const times=(submitTimes.get(guest.username)||[]).filter(t=>now-t<60000);
     if(times.length>=caps.submissionsPerMinute)return send(429,{error:"guest-rate-limited"});
     await refreshActive(guest,route);
     const active=Object.values(store.guestJobs)
       .filter(j=>j.username===guest.username&&!TERMINAL.has(j.state)).length;
-    if(active>=caps.concurrency)return send(429,{error:"guest-busy",
+    // Slice C bounds, before allowance accounting. Bounded keys use
+    // their queue depth; unbounded (existing) keys keep concurrency 1.
+    const bounds=normalizeBounds(rec.bounds);
+    if(bounds){
+      rec.jobTimes=(rec.jobTimes||[]).filter(t=>now-t<3600000);
+      const hit=checkBounds(bounds,job,{nowMs:now,activeJobs:active,
+        recentJobTimes:rec.jobTimes});
+      if(hit){
+        store.receipts.push({audit:"bound-refusal",bound:hit.bound,jobId:null,
+          guest:rec.username,fingerprint:rec.fingerprint,
+          submittedAt:new Date(now).toISOString(),
+          finishedAt:new Date(now).toISOString(),durationMs:0,
+          outcome:"refused — "+hit.bound,prompt:"",allowanceConsumed:0,
+          allowanceRemaining:(rec.allowance.jobs??Infinity)-rec.usage.jobs,
+          sourceIp:(ipInfo&&ipInfo.ip)||null});
+        persist();
+        return send(429,{error:hit.error,message:hit.message,
+          retryAfterMinutes:hit.retryAfterMinutes||undefined,
+          resumeAt:hit.resumeAt||undefined});
+      }
+    }else if(active>=caps.concurrency)return send(429,{error:"guest-busy",
       message:"One active guest job at a time; poll or cancel the current job."});
     times.push(now);submitTimes.set(guest.username,times);
     const r=await downstream(route,"POST","/v1/jobs",body,guest);
     if(!r)return send(502,{error:"engine-courier-offline",route:"/image/"});
     if(r.status>=200&&r.status<300){
       rec.usage.jobs++; // accepted jobs only
+      if(bounds){rec.jobTimes=(rec.jobTimes||[]).filter(t=>now-t<3600000);
+        rec.jobTimes.push(now);}
       const submittedAt=new Date().toISOString();
       store.guestJobs[job.jobId]={username:guest.username,fingerprint:guest.fingerprint,
         lane:route.lane,executable:FIXED_IMAGE_EXECUTABLE.registryEntryId,
@@ -444,4 +552,4 @@ if(require.main===module){
 module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,
   fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,GUEST_CAPS,guestJobRefusal,
   syncGuestDefinitions,syncPullPayload,normalizeIpPolicy,normalizeIp,sourceIp,
-  checkIpBinding};
+  checkIpBinding,normalizeBounds,checkBounds,quietHoursState,SIZE_PRESETS};

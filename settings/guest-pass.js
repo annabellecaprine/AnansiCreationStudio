@@ -67,8 +67,19 @@
     else if(o.ipPolicy==="revoke")
       ipClause=" Access may be revoked automatically if your connection"+
         " address changes rapidly.";
+    var boundsClause="";
+    if(o.bounds&&typeof o.bounds==="object"){
+      var b=o.bounds,parts=[];
+      if(Number(b.ratePerHour)>0)parts.push("up to "+Number(b.ratePerHour)+" jobs per hour");
+      if(b.sizePreset&&b.sizePreset!=="unlimited")
+        parts.push(b.sizePreset+" image size");
+      if(b.quietHours&&b.quietHours.enabled)
+        parts.push("no generation during quiet hours "+
+          b.quietHours.start+"\u2013"+b.quietHours.end);
+      if(parts.length)boundsClause=" Limits on this pass: "+parts.join(", ")+".";
+    }
     var text="This guest pass lets "+(o.label||"the guest")+" "+laneLabel(o.lane)+
-      " on the operator's computer until "+until+", "+allowance+". "+retained+ipClause+
+      " on the operator's computer until "+until+", "+allowance+". "+retained+ipClause+boundsClause+
       " Use is for private, lawful purposes within your applicable jurisdiction only."+
       " Access may be paused or revoked at any time, including for violation of these rules."+
       " This pass grants no other rights and implies no broader agreement."+

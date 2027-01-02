@@ -313,3 +313,107 @@ console.log("transport guest-key tests ok");
   srv2.close();down.close();
   console.log("transport IP binding slice B tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
+
+/* Slice C resource bounds: rate/size/prompt/queue/quiet-hours. */
+(async()=>{
+  const http=require("http");
+  const down=http.createServer((req,res)=>{const cs=[];
+    req.on("data",c=>cs.push(c));req.on("end",()=>{
+      res.writeHead(req.method==="POST"?202:200,{"content-type":"application/json"});
+      res.end(JSON.stringify({jobId:"j",state:"running",ok:true}));});});
+  await new Promise(r=>down.listen(0,"127.0.0.1",r));
+  const routes={"/image/":{port:down.address().port,scope:"image.generate",lane:"image",tag:"🖼"}};
+  let clock=new Date(2027,0,2,12,0,0).getTime(); // noon local, outside quiet
+  const store={};
+  const bounded=t.createGuest(store,{username:"bounded",scopes:["image.generate"],
+    allowance:{jobs:50},ipPolicy:{mode:"off",quietMinutes:60},
+    bounds:{ratePerHour:2,sizePreset:"standard",promptChars:20,queueDepth:2,
+      quietHours:{enabled:true,start:"23:00",end:"07:00"}}});
+  const legacy=t.createGuest(store,{username:"legacy2",scopes:["image.generate"],
+    allowance:{jobs:50},ipPolicy:{mode:"off",quietMinutes:60}});
+  const srv=t.createServer(store,"master",null,{routes,now:()=>clock});
+  await new Promise(r=>srv.listen(0,"127.0.0.1",r));
+  const port=srv.address().port;
+  const job=(secret,id,over)=>fetch("http://127.0.0.1:"+port+"/image/v1/jobs",
+    {method:"POST",headers:{Authorization:"Bearer "+secret,
+      "Content-Type":"application/json"},
+     body:JSON.stringify(Object.assign({jobId:id,capability:"image.generate",
+       selection:{registryEntryId:t.FIXED_IMAGE_EXECUTABLE.registryEntryId},
+       package:{intent:{prompt:"a wombat"},
+         render:{takeCount:1,width:896,height:1152}}},over||{}))});
+  const rec=u=>store.guests.find(g=>g.username===u);
+  const finish=id=>{if(store.guestJobs[id])store.guestJobs[id].state="succeeded";};
+  // Oversize refused pre-queue, ceiling named, allowance untouched, audit.
+  let r=await job(bounded.secret,"c-big",{package:{intent:{prompt:"a wombat"},
+    render:{takeCount:1,width:1536,height:1536}}});
+  assert.equal(r.status,429);
+  let body=await r.json();
+  assert.equal(body.error,"guest-image-too-large");
+  assert.ok(body.message.includes("standard"),"ceiling named");
+  assert.equal(rec("bounded").usage.jobs,0,"oversize consumes no allowance");
+  assert.ok(store.receipts.some(x=>x.audit==="bound-refusal"&&x.bound==="image-size"));
+  // Prompt cap.
+  r=await job(bounded.secret,"c-prompt",{package:{intent:{prompt:"x".repeat(21)},
+    render:{takeCount:1,width:896,height:1152}}});
+  assert.equal(r.status,429);
+  assert.equal((await r.json()).error,"guest-prompt-too-long");
+  assert.equal(rec("bounded").usage.jobs,0);
+  // Two accepted (queue depth 2 allows both waiting), third queue-full.
+  r=await job(bounded.secret,"c1");assert.equal(r.status,202);
+  r=await job(bounded.secret,"c2");assert.equal(r.status,202,"queue depth allows waiting");
+  r=await job(bounded.secret,"c3");
+  assert.equal(r.status,429);
+  assert.equal((await r.json()).error,"guest-queue-full");
+  assert.equal(rec("bounded").usage.jobs,2,"queue refusal consumes nothing");
+  finish("c1");finish("c2");
+  // Rate cap 2/hour now hit; retry-after named.
+  r=await job(bounded.secret,"c4");
+  assert.equal(r.status,429);
+  body=await r.json();
+  assert.equal(body.error,"guest-rate-limited");
+  assert.ok(body.retryAfterMinutes>=1&&body.message.includes("try again in"));
+  assert.equal(rec("bounded").usage.jobs,2,"rate refusal consumes nothing");
+  // Window slides: +61 minutes, accepted again.
+  clock+=61*60000;
+  r=await job(bounded.secret,"c5");assert.equal(r.status,202,"rate window slides");
+  finish("c5");
+  // Quiet hours: 23:30 local refused with resume; 07:30 accepted.
+  clock=new Date(2027,0,2,23,30,0).getTime();
+  r=await job(bounded.secret,"c6");
+  assert.equal(r.status,429);
+  body=await r.json();
+  assert.equal(body.error,"guest-quiet-hours");
+  assert.ok(body.message.includes("resumes at")&&body.resumeAt,"resume time named");
+  assert.equal(rec("bounded").usage.jobs,3,"quiet refusal consumes nothing");
+  assert.ok(store.receipts.some(x=>x.audit==="bound-refusal"&&x.bound==="quiet-hours"));
+  clock=new Date(2027,0,3,7,30,0).getTime();
+  r=await job(bounded.secret,"c7");assert.equal(r.status,202,"outside quiet hours ok");
+  finish("c7");
+  // Existing key without bounds: no Slice C refusals (legacy caps only).
+  assert.equal(rec("legacy2").bounds,null);
+  r=await job(legacy.secret,"l-big",{package:{intent:{prompt:"x".repeat(100)},
+    render:{takeCount:1,width:1536,height:1536}}});
+  assert.equal(r.status,202,"existing key unlimited by Slice C");
+  finish("l-big");
+  // Sync carries bounds; absent bounds leaves existing untouched.
+  const defs=[{username:"bounded",scopes:["image.generate"],
+    expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:50},
+    bounds:{ratePerHour:5,sizePreset:"large",promptChars:100,queueDepth:4,
+      quietHours:{enabled:false,start:"23:00",end:"07:00"}},
+    secretHash:t.hashSecret(bounded.secret),fingerprint:bounded.record.fingerprint,revoked:false},
+    {username:"legacy2",scopes:["image.generate"],
+     expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:50},
+     secretHash:t.hashSecret(legacy.secret),fingerprint:legacy.record.fingerprint,revoked:false}];
+  assert.equal(t.syncGuestDefinitions(store,defs).ok,true);
+  assert.equal(rec("bounded").bounds.ratePerHour,5,"sync updates bounds");
+  assert.equal(rec("bounded").bounds.maxMegapixels,2,"large preset ceiling");
+  assert.equal(rec("legacy2").bounds,null,"absent bounds stays unlimited");
+  // Pure check: absent dimensions never guessed.
+  assert.equal(t.checkBounds({ratePerHour:0,sizePreset:"portrait",promptChars:0,
+    queueDepth:3,quietHours:{enabled:false}},
+    {package:{intent:{prompt:"ok"},render:{takeCount:1}}},
+    {nowMs:clock,activeJobs:0,recentJobTimes:[]}),null,
+    "unmeasurable size allowed, fixed-lane defaults apply");
+  srv.close();down.close();
+  console.log("transport resource bounds slice C tests ok");
+})().catch(e=>{console.error(e);process.exit(1);});

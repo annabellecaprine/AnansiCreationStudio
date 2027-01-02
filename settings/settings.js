@@ -69,6 +69,19 @@ node transport/courier.js</pre></div>
         <label><input type="radio" name="gkIpPolicy" value="revoke"> Revoke — key dies immediately</label>
         <p><label>Quiet window before a new address is accepted silently
         <input id="gkIpQuiet" type="number" value="60" min="0" style="width:70px"> minutes</label></p></fieldset>
+      <fieldset><legend>Resource bounds</legend>
+        <p class="muted">Ceilings so one guest key can't monopolize the GPU. Refusals never consume allowance. Existing keys stay unlimited until edited; your own generation is never bounded.</p>
+        <p><label>Rate cap <input id="gkRate" type="number" value="20" min="0" style="width:70px"> jobs/hour (0 = unlimited)</label></p>
+        <p><label>Max image size <select id="gkSize">
+          <option value="portrait">Portrait ~1.1 MP</option>
+          <option value="standard" selected>Standard ~1.2 MP</option>
+          <option value="large">Large ~2 MP</option>
+          <option value="unlimited">Unlimited</option></select></label></p>
+        <p><label>Prompt length <input id="gkPromptChars" type="number" value="4000" min="0" style="width:80px"> characters</label>
+        <label>Queue depth <input id="gkQueue" type="number" value="3" min="1" style="width:60px"> waiting jobs</label></p>
+        <p><label><input type="checkbox" id="gkQuietOn"> Quiet hours</label>
+        <input id="gkQuietStart" type="time" value="23:00"> – <input id="gkQuietEnd" type="time" value="07:00">
+        <span class="muted">guest jobs refused overnight, resume time named</span></p></fieldset>
       <div class="card"><strong>Permission preview</strong><p id="gkPreview"></p></div>
       <fieldset><legend>🎟 Guest pass (optional)</legend>
         <p class="muted">An encrypted pass file carrying the credentials and the terms, opened with a passphrase you share separately. The guest imports it and Gallery configures itself — no copy-paste secrets.</p>
@@ -90,10 +103,11 @@ node transport/courier.js</pre></div>
         · expires ${new Date(g.expiresAt).toLocaleDateString()} · used ${g.usedJobs||0}/${g.allowance??'∞'}
         ${g.revoked?'· <strong>Revoked</strong>'+(g.autoRevoked?' (auto — IP change)':''):g.paused?'· <strong>⏸ Paused — IP change</strong>':new Date(g.expiresAt)<new Date()?'· <strong>Expired</strong>':'· Active'}
         <br><span class="muted">IP binding: ${esc(g.ipPolicy?.mode||'off')}${g.ipPolicy&&g.ipPolicy.mode!=='off'?' · quiet '+esc(g.ipPolicy.quietMinutes??60)+' min':''}${g.boundIp?' · bound '+esc(g.boundIp):''}${g.lastSeenAt?' · last seen '+esc(new Date(g.lastSeenAt).toLocaleString()):''}${g.paused?' · '+esc(g.paused.boundIp||'')+' → '+esc(g.paused.seenIp||''):''}</span>
+        <br><span class="muted">Bounds: ${g.bounds?esc((g.bounds.ratePerHour>0?g.bounds.ratePerHour+'/hour':'unlimited rate')+' · '+(g.bounds.sizePreset||'standard')+' size · queue '+(g.bounds.queueDepth??3)+(g.bounds.quietHours?.enabled?' · quiet '+g.bounds.quietHours.start+'–'+g.bounds.quietHours.end:'')):'unlimited (existing key)'}</span>
         <br>${g.paused&&!g.revoked?`<button data-gk-reenable="${i}">▶ Re-enable (reset binding)</button> `:''}<button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button></div>`).join(''):'<p class="muted">No guest keys yet.</p>'}</div></div>
     <div class="card"><h3>🧾 Guest Receipts</h3>
-      ${receipts.length?receipts.slice(-20).reverse().map(r=>r.audit?`<div class="card"><strong>${r.audit==='ip-auto-revoke'?'⛔':'⏸'} ${esc(r.guest)}</strong> · ${esc(r.outcome||r.audit)}
-        <br><span class="muted">${esc(r.boundIp||'')} → ${esc(r.seenIp||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''} · no allowance consumed</span></div>`
+      ${receipts.length?receipts.slice(-20).reverse().map(r=>r.audit?`<div class="card"><strong>${r.audit==='ip-auto-revoke'?'⛔':r.audit==='bound-refusal'?'🚧':'⏸'} ${esc(r.guest)}</strong> · ${esc(r.outcome||r.audit)}
+        <br><span class="muted">${r.audit==='bound-refusal'?('bound: '+esc(r.bound||'')):(esc(r.boundIp||'')+' → '+esc(r.seenIp||''))} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''} · no allowance consumed</span></div>`
         :`<div class="card"><strong>${esc(r.guest)}</strong> · ${esc(r.lane||'')} · ${esc(r.executable||'')}
         <br>“${esc(String(r.prompt||'').slice(0,120))}”
         <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')} · ${r.termsHash?'terms '+esc(String(r.termsHash).slice(0,8))+' ('+esc(r.termsVersion||'')+')':'terms: none'}${r.sourceIp?' · from '+esc(r.sourceIp):''}${r.ipReboundFrom?' · rebound from '+esc(r.ipReboundFrom):''}</span></div>`).join(''):'<p class="muted">No receipts yet — sync with Transport to pull the ledger.</p>'}
@@ -236,7 +250,10 @@ node transport/courier.js</pre></div>
         (eng!=='image.generate'?'· ✓ Music generation':'· ○ Music generation')+
         ' · Library sharing coming soon · Expires in '+exp+' hours · '+
         (work==='unlimited'?'Unlimited jobs':'Up to '+$('gkJobs').value+' jobs')+
-        ' · IP binding: '+mount.querySelector('[name=gkIpPolicy]:checked').value;};
+        ' · IP binding: '+mount.querySelector('[name=gkIpPolicy]:checked').value+
+        ' · Bounds: '+($('gkRate').value>0?$('gkRate').value+'/hour':'unlimited rate')+
+        ', '+$('gkSize').value+' size, queue '+$('gkQueue').value+
+        ($('gkQuietOn').checked?', quiet '+$('gkQuietStart').value+'–'+$('gkQuietEnd').value:'');};
     mount.addEventListener('input',preview);preview();
     // Loopback Transport URL in a pass only reaches this computer;
     // warn inline as the operator types/prefills (guest-pass.js may
@@ -260,7 +277,7 @@ node transport/courier.js</pre></div>
           headers:{Authorization:'Bearer '+cfg.token,'Content-Type':'application/json'},
           body:JSON.stringify({guests:guests.map(g=>({username:g.username,scopes:g.scopes,
             expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
-            ipPolicy:g.ipPolicy||undefined,ipResetAt:g.ipResetAt||undefined,
+            ipPolicy:g.ipPolicy||undefined,bounds:g.bounds||undefined,ipResetAt:g.ipResetAt||undefined,
             secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))})});
         const data=await r.json().catch(()=>({}));
         if(!r.ok)throw new Error(data.message||data.error||('HTTP '+r.status));
@@ -295,6 +312,12 @@ node transport/courier.js</pre></div>
         allowance:unlimited?null:Number($('gkJobs').value)||10,usedJobs:0,
         ipPolicy:{mode:mount.querySelector('[name=gkIpPolicy]:checked').value,
           quietMinutes:Math.max(0,Number($('gkIpQuiet').value)||0)},
+        bounds:{ratePerHour:Math.max(0,Number($('gkRate').value)||0),
+          sizePreset:$('gkSize').value,
+          promptChars:Math.max(0,Number($('gkPromptChars').value)||0),
+          queueDepth:Math.max(1,Number($('gkQueue').value)||3),
+          quietHours:{enabled:$('gkQuietOn').checked,
+            start:$('gkQuietStart').value||'23:00',end:$('gkQuietEnd').value||'07:00'}},
         secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false};
       guests.push(rec);save('anansi-guest-keys',guests);
       return {rec,secret};};
@@ -317,7 +340,7 @@ node transport/courier.js</pre></div>
       const lane=made.rec.scopes.includes('image.generate')?'image':'song';
       const termsText=GP.renderTerms({label:made.rec.username,lane,
         expiresAt:made.rec.expiresAt,allowance:made.rec.allowance,operatorNotes:notes,
-        ipPolicy:made.rec.ipPolicy?.mode});
+        ipPolicy:made.rec.ipPolicy?.mode,bounds:made.rec.bounds});
       const envelope=await GP.encryptPass({label:made.rec.username,transportUrl:url,lane,
         guestSecret:made.secret,expiresAt:new Date(made.rec.expiresAt).toISOString(),
         allowance:made.rec.allowance,terms:{text:termsText}},phrase);
@@ -331,7 +354,7 @@ node transport/courier.js</pre></div>
       syncGuests(false);};
     $('gkExport').onclick=()=>{const data={guests:guests.map(g=>({username:g.username,scopes:g.scopes,
       expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
-      usage:{jobs:g.usedJobs||0},ipPolicy:g.ipPolicy||undefined,
+      usage:{jobs:g.usedJobs||0},ipPolicy:g.ipPolicy||undefined,bounds:g.bounds||undefined,
       secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))};
       const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
       a.download='transport-guests.json';a.click();URL.revokeObjectURL(a.href);};

@@ -104,3 +104,20 @@ const gp=require("../settings/guest-pass.js");
   srv.close();down.close();
   console.log("transport receipt terms tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
+
+/* Slice C terms line: bounds stated plainly when set. */
+(()=>{
+  const gp=require("../settings/guest-pass.js");
+  const withBounds=gp.renderTerms({label:"bob",lane:"image",allowance:10,
+    bounds:{ratePerHour:20,sizePreset:"standard",
+      quietHours:{enabled:true,start:"23:00",end:"07:00"}}});
+  assert.ok(withBounds.includes("Limits on this pass: up to 20 jobs per hour, "+
+    "standard image size, no generation during quiet hours 23:00–07:00."),
+    "bounds line rendered");
+  const noBounds=gp.renderTerms({label:"bob",lane:"image",allowance:10});
+  assert.ok(!noBounds.includes("Limits on this pass"),"no bounds, no line");
+  const unlimited=gp.renderTerms({label:"bob",lane:"image",allowance:10,
+    bounds:{ratePerHour:0,sizePreset:"unlimited",quietHours:{enabled:false}}});
+  assert.ok(!unlimited.includes("Limits on this pass"),"unlimited bounds add no line");
+  console.log("guest-pass bounds terms tests ok");
+})();
