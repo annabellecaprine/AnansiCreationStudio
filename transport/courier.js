@@ -58,6 +58,47 @@ const FIXED_IMAGE_EXECUTABLE={registryEntryId:"krea2-turbo-local-comfyui-gallery
 const GUEST_CAPS={maxBodyBytes:256*1024,maxPromptChars:4000,maxDimension:1536,
   maxMegapixels:2,submissionsPerMinute:6,concurrency:1,retentionMs:24*3600*1000};
 const TERMINAL=new Set(["succeeded","failed","cancelled"]);
+/* Auto-sync (Bradley, Jan 1 2027): Dashboard key DEFINITIONS are
+   authoritative (create/revoke/regenerate/expiry/allowance/scopes/hash);
+   Transport USAGE + receipts + job ownership are authoritative and are
+   never overwritten by a sync push. Hash only — a plaintext secret in a
+   sync payload is refused outright. Guests absent from the Dashboard
+   definitions are revoked (not deleted) so receipts/usage survive. */
+function syncGuestDefinitions(store,definitions){
+  if(!Array.isArray(definitions))return{ok:false,error:"guests array required"};
+  const seen=new Set();
+  for(const d of definitions){
+    if(!d||typeof d!=="object"||!d.username||typeof d.username!=="string")
+      return{ok:false,error:"each guest needs a username"};
+    if(seen.has(d.username))return{ok:false,error:"duplicate guest "+d.username};
+    seen.add(d.username);
+    if("secret"in d)return{ok:false,error:"plaintext secret refused; sync hash only"};
+    if(!/^[0-9a-f]{64}$/i.test(d.secretHash||""))
+      return{ok:false,error:"guest "+d.username+" needs a SHA-256 secretHash"};
+    if(!Array.isArray(d.scopes)||!d.scopes.every(x=>typeof x==="string"))
+      return{ok:false,error:"guest "+d.username+" needs scopes[]"};
+  }
+  store.guests=store.guests||[];
+  for(const d of definitions){
+    const existing=store.guests.find(g=>g.username===d.username);
+    const allowance=d.allowance&&typeof d.allowance==="object"?{jobs:d.allowance.jobs??null}
+      :{jobs:d.allowance??null};
+    const def={username:d.username,label:d.label||d.username,scopes:d.scopes.slice(),
+      expiresAt:typeof d.expiresAt==="number"?new Date(d.expiresAt).toISOString():d.expiresAt,
+      revoked:!!d.revoked,secretHash:d.secretHash.toLowerCase(),
+      fingerprint:d.fingerprint||d.secretHash.slice(0,8),allowance};
+    if(existing)Object.assign(existing,def); // usage untouched: Transport wins
+    else store.guests.push(Object.assign({createdAt:d.createdAt||new Date().toISOString(),
+      usage:{jobs:0}},def));
+  }
+  for(const g of store.guests)if(!seen.has(g.username))g.revoked=true;
+  return{ok:true,syncedAt:new Date().toISOString()};
+}
+function syncPullPayload(store){
+  return{ok:true,syncedAt:new Date().toISOString(),
+    guests:(store.guests||[]).map(g=>{const{secretHash,...pub}=g;return pub;}),
+    receipts:store.receipts||[]};
+}
 /* Browser access (Bradley rehearsal, Jan 1 2027): Gallery sends
    X-Anansi-Contract + Authorization, so preflight must allow both, and a
    public HTTPS origin reaching a LAN Transport needs the Private Network
@@ -201,16 +242,39 @@ function createServer(store,ownerToken,storePath,opts){
     const url=new URL(req.url,"http://127.0.0.1");
     if(url.pathname==="/v1/health")
       return send(200,{ok:true,service:"anansi-transport",routes:Object.keys(routes)});
-    const prefix=Object.keys(routes).find(p=>url.pathname.startsWith(p));
-    if(!prefix)return send(404,{error:"unknown-route"});
-    const route=routes[prefix],downPath=url.pathname.slice(prefix.length-1)+url.search;
+    const isAdminSync=url.pathname==="/v1/admin/guest-sync";
+    const prefix=isAdminSync?null:Object.keys(routes).find(p=>url.pathname.startsWith(p));
+    if(!prefix&&!isAdminSync)return send(404,{error:"unknown-route"});
+    const route=prefix?routes[prefix]:null,
+      downPath=prefix?url.pathname.slice(prefix.length-1)+url.search:"";
     const secret=(req.headers.authorization||"").replace(/^Bearer\s+/,"");
     const isOwner=!!ownerToken&&secret===ownerToken;
     const chunks=[];let size=0,tooLarge=false;
     req.on("data",c=>{size+=c.length;
-      if(!isOwner&&size>caps.maxBodyBytes)tooLarge=true;else chunks.push(c);});
+      if(size>(isAdminSync?1024*1024:caps.maxBodyBytes)&&!isOwner)tooLarge=true;
+      else if(isAdminSync&&size>1024*1024)tooLarge=true;
+      else chunks.push(c);});
     req.on("end",async()=>{
       const body=Buffer.concat(chunks);
+      if(isAdminSync){
+        // Master token only. A valid guest key is explicitly denied;
+        // lane pairing tokens are not master tokens.
+        if(!isOwner){
+          const a=authenticate(store,secret,null,{skipAllowance:true});
+          return send(a.ok?403:401,{error:a.ok?"admin-owner-only":"unauthorized",
+            message:"Guest sync requires the Transport master token."});
+        }
+        if(tooLarge)return send(413,{error:"sync-payload-too-large"});
+        if(req.method==="GET"){prune();return send(200,syncPullPayload(store));}
+        if(req.method!=="POST")return send(405,{error:"method-not-allowed"});
+        let payload;try{payload=JSON.parse(body.toString("utf8")||"{}");}
+        catch(e){return send(400,{error:"invalid-json"});}
+        const merged=syncGuestDefinitions(store,payload.guests);
+        if(!merged.ok)return send(400,{error:"sync-refused",message:merged.error});
+        prune();persist();
+        console.log("transport guest sync definitions="+(payload.guests||[]).length);
+        return send(200,syncPullPayload(store));
+      }
       if(isOwner){ // owner: full proxy, downstream token swapped server-side
         const r=await downstream(route,req.method,downPath,body,null);
         if(!r)return send(502,{error:"engine-courier-offline",route:prefix});
@@ -273,4 +337,5 @@ if(require.main===module){
     ()=>console.log("Anansi Transport courier port "+port+" image->8765 song->8766"));
 }
 module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,
-  fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,GUEST_CAPS,guestJobRefusal};
+  fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,GUEST_CAPS,guestJobRefusal,
+  syncGuestDefinitions,syncPullPayload};

@@ -12,6 +12,8 @@
     return 'anansi_'+btoa(String.fromCharCode(...a)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
   function render(){
     const pool=load('anansi-llm-pool',[]), guests=load('anansi-guest-keys',[]),
+      syncCfg=load('anansi-transport-sync',{url:'http://127.0.0.1:8767',token:''}),
+      receipts=load('anansi-guest-receipts',[]),
       root=localStorage.getItem('anansi-document-root')||'',
       sched=load('anansi-release-schedule',{days:[4],autoPublic:true});
     mount.innerHTML=`<h2>⚙ Settings</h2>
@@ -64,10 +66,20 @@ node transport/courier.js</pre></div>
       <p><button id="gkCreate">🔑 Create guest key</button>
       <button id="gkExport">⬇ Export Transport guest store</button></p>
       <p id="gkSecret"></p>
+      <div class="card"><strong>🔄 Transport auto-sync</strong>
+      <p class="muted">Dashboard key definitions push to Transport; usage + receipts pull back. Revoke takes effect immediately. Hash only — secrets never sync. Master token stays in this browser.</p>
+      <p><label>Transport URL <input id="gkSyncUrl" value="${esc(syncCfg.url||'http://127.0.0.1:8767')}" autocomplete="off"></label>
+      <label>Master token <input id="gkSyncToken" type="password" value="${esc(syncCfg.token||'')}" autocomplete="off" placeholder="ANANSI_TRANSPORT_TOKEN"></label></p>
+      <p><button id="gkSyncNow">🔄 Sync now</button> <span id="gkSyncStatus" class="muted">${syncCfg.lastSync?'Last synced '+esc(new Date(syncCfg.lastSync).toLocaleString()):'Not synced yet — set URL + master token, then Sync now. Changes auto-sync once configured.'}</span></p></div>
       <div>${guests.length?guests.map((g,i)=>`<div class="card"><strong>${esc(g.username)}</strong> · ${esc((g.scopes||[]).join(', '))}
         · expires ${new Date(g.expiresAt).toLocaleDateString()} · used ${g.usedJobs||0}/${g.allowance??'∞'}
         ${g.revoked?'· <strong>Revoked</strong>':new Date(g.expiresAt)<new Date()?'· <strong>Expired</strong>':'· Active'}
         <br><button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button></div>`).join(''):'<p class="muted">No guest keys yet.</p>'}</div></div>
+    <div class="card"><h3>🧾 Guest Receipts</h3>
+      ${receipts.length?receipts.slice(-20).reverse().map(r=>`<div class="card"><strong>${esc(r.guest)}</strong> · ${esc(r.lane||'')} · ${esc(r.executable||'')}
+        <br>“${esc(String(r.prompt||'').slice(0,120))}”
+        <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')}</span></div>`).join(''):'<p class="muted">No receipts yet — sync with Transport to pull the ledger.</p>'}
+    </div>
     <div class="card"><h3>💾 Backup / Exports</h3>
       <p>Slim backup of Studio settings, per-tool exports live in each tool. API keys and guest secrets are never included.</p>
       <button id="bkNow">⬇ Export settings backup (.json)</button>
@@ -207,6 +219,33 @@ node transport/courier.js</pre></div>
         ' · Library sharing coming soon · Expires in '+exp+' hours · '+
         (work==='unlimited'?'Unlimited jobs':'Up to '+$('gkJobs').value+' jobs');};
     mount.addEventListener('input',preview);preview();
+    const syncGuests=async(rerender)=>{
+      const cfg={url:($('gkSyncUrl')?.value||'').trim().replace(/\/$/,''),token:$('gkSyncToken')?.value||''};
+      const status=document.getElementById('gkSyncStatus'); // fresh: render() may have replaced it
+      if(!cfg.url||!cfg.token){if(status)status.textContent='○ Auto-sync not configured — manual export still works.';return false;}
+      save('anansi-transport-sync',cfg);
+      if(status)status.textContent='● Syncing with Transport…';
+      try{
+        const r=await fetch(cfg.url+'/v1/admin/guest-sync',{method:'POST',
+          headers:{Authorization:'Bearer '+cfg.token,'Content-Type':'application/json'},
+          body:JSON.stringify({guests:guests.map(g=>({username:g.username,scopes:g.scopes,
+            expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
+            secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))})});
+        const data=await r.json().catch(()=>({}));
+        if(!r.ok)throw new Error(data.message||data.error||('HTTP '+r.status));
+        for(const tg of data.guests||[]){const g=guests.find(x=>x.username===tg.username);
+          if(g)g.usedJobs=tg.usage?.jobs??g.usedJobs;}
+        save('anansi-guest-keys',guests);
+        save('anansi-guest-receipts',data.receipts||[]);
+        save('anansi-transport-sync',{...cfg,lastSync:data.syncedAt||new Date().toISOString()});
+        if(rerender){notice='✓ Synced with Transport — usage + receipts current, revocations live.';render();}
+        else{const st=document.getElementById('gkSyncStatus');if(st)st.textContent='✓ Synced '+new Date().toLocaleTimeString()+' — usage + receipts pulled.';}
+        return true;
+      }catch(e){const st=document.getElementById('gkSyncStatus');if(st)st.textContent='⚠ Sync failed: '+e.message+' — definitions saved locally, export still works.';return false;}
+    };
+    $('gkSyncNow').onclick=()=>syncGuests(true);
+    $('gkSyncUrl').onchange=$('gkSyncToken').onchange=()=>save('anansi-transport-sync',
+      {url:$('gkSyncUrl').value.trim(),token:$('gkSyncToken').value});
     $('gkCreate').onclick=async()=>{const name=$('gkLabel').value.trim();
       if(!name)return alert('Guest Label required');
       const eng=mount.querySelector('[name=gkEngine]:checked').value;
@@ -219,7 +258,8 @@ node transport/courier.js</pre></div>
         secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false});
       save('anansi-guest-keys',guests);
       notice='';render();
-      $('gkSecret').innerHTML='Copy once for <strong>'+esc(name)+'</strong>: <code>'+secret+'</code> — never shown again.';};
+      $('gkSecret').innerHTML='Copy once for <strong>'+esc(name)+'</strong>: <code>'+secret+'</code> — never shown again.';
+      syncGuests(false);};
     $('gkExport').onclick=()=>{const data={guests:guests.map(g=>({username:g.username,scopes:g.scopes,
       expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
       usage:{jobs:g.usedJobs||0},secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))};
@@ -230,10 +270,11 @@ node transport/courier.js</pre></div>
       const g=guests[b.dataset.gkRegen];const secret=secretGen();
       g.secretHash=await hash(secret);g.fingerprint=g.secretHash.slice(0,8);g.revoked=false;
       save('anansi-guest-keys',guests);render();
-      $('gkSecret').innerHTML='Copy once for <strong>'+esc(g.username)+'</strong>: <code>'+secret+'</code> — never shown again.';});
+      $('gkSecret').innerHTML='Copy once for <strong>'+esc(g.username)+'</strong>: <code>'+secret+'</code> — never shown again.';
+      syncGuests(false);});
     mount.querySelectorAll('[data-gk-revoke]').forEach(b=>b.onclick=()=>{
       if(prompt('Type REVOKE')!=='REVOKE')return;
-      guests[b.dataset.gkRevoke].revoked=true;save('anansi-guest-keys',guests);render();});
+      guests[b.dataset.gkRevoke].revoked=true;save('anansi-guest-keys',guests);render();syncGuests(false);});
     $('bkNow').onclick=()=>{const data={exportedAt:new Date().toISOString(),
       documentRoot:localStorage.getItem('anansi-document-root'),
       releaseSchedule:load('anansi-release-schedule',null),

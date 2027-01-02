@@ -130,3 +130,74 @@ console.log("transport guest-key tests ok");
   server.close();downstream.close();
   console.log("transport guest-generation slice 1 tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
+
+/* Guest auto-sync: master-only admin API, conflict rules, immediate revoke. */
+(async()=>{
+  const fs=require("fs");
+  const store={guests:[],guestJobs:{},receipts:[{jobId:"job-old",guest:"frank",
+    prompt:"jetpack wombat",outcome:"succeeded",submittedAt:new Date().toISOString()}]};
+  const frank=t.createGuest(store,{username:"frank",scopes:["image.generate"],allowance:{jobs:3}});
+  store.guests[0].usage.jobs=1; // Transport truth: one job already run
+  const server=t.createServer(store,"master-token",null,{ownerTokens:{image:"lane-token"}});
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  const base="http://127.0.0.1:"+server.address().port;
+  const call=async(method,secret,body)=>{
+    const r=await fetch(base+"/v1/admin/guest-sync",{method,
+      headers:{authorization:"Bearer "+secret,"content-type":"application/json"},
+      body:body?JSON.stringify(body):undefined});
+    return{status:r.status,body:await r.json().catch(()=>({}))};};
+  const def=(over)=>Object.assign({username:"frank",scopes:["image.generate"],
+    expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:5},
+    secretHash:t.hashSecret(frank.secret),fingerprint:frank.record.fingerprint,
+    revoked:false,usage:{jobs:0}},over||{});
+  let r=await call("POST",frank.secret,{guests:[def()]});
+  assert.equal(r.status,403,"guest key denied admin sync");
+  assert.equal(r.body.error,"admin-owner-only");
+  r=await call("POST","lane-token",{guests:[def()]});
+  assert.equal(r.status,401,"lane pairing token is not master token");
+  r=await call("POST","wrong",{guests:[def()]});
+  assert.equal(r.status,401);
+  r=await call("POST","master-token",{guests:[def({secret:frank.secret})]});
+  assert.equal(r.status,400,"plaintext secret refused, hash only");
+  // Dashboard definitions win (allowance 3->5); Transport usage wins (stays 1).
+  r=await call("POST","master-token",{guests:[def()]});
+  assert.equal(r.status,200);
+  assert.equal(store.guests[0].allowance.jobs,5,"definition allowance applied");
+  assert.equal(store.guests[0].usage.jobs,1,"sync push cannot rewind usage");
+  assert.equal(r.body.guests[0].usage.jobs,1,"pull returns Transport usage");
+  assert.equal(r.body.receipts.length,1,"receipts pulled, preserved");
+  assert.ok(!JSON.stringify(r.body).includes("secretHash"),"pull omits hashes");
+  assert.ok(!JSON.stringify(r.body).includes(frank.secret),"secret never in sync payload");
+  // Create via sync, then revoke via sync: immediate effect, no restart.
+  const secret2="anansi_testsecret2";
+  r=await call("POST","master-token",{guests:[def(),
+    {username:"newguest",scopes:["image.generate"],
+     expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:2},
+     secretHash:t.hashSecret(secret2),fingerprint:t.fingerprint(secret2),revoked:false}]});
+  assert.equal(r.status,200);assert.equal(t.authenticate(store,secret2,"image.generate").ok,true,
+    "synced create authenticates immediately");
+  r=await call("POST","master-token",{guests:[def({revoked:true}),
+    {username:"newguest",scopes:["image.generate"],
+     expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:2},
+     secretHash:t.hashSecret(secret2),fingerprint:t.fingerprint(secret2),revoked:false}]});
+  assert.equal(t.authenticate(store,frank.secret,"image.generate").error,"revoked",
+    "synced revoke effective immediately");
+  const health=await fetch(base+"/image/v1/health",
+    {headers:{authorization:"Bearer "+frank.secret}});
+  assert.equal(health.status,401,"revoked guest refused at Transport, no restart");
+  // Absent from definitions = revoked, usage/receipts survive.
+  r=await call("POST","master-token",{guests:[def({revoked:true})]});
+  assert.equal(store.guests.find(g=>g.username==="newguest").revoked,true);
+  assert.equal(store.receipts.length,1,"receipts survive definition sync");
+  r=await call("GET","master-token");
+  assert.equal(r.status,200);assert.equal(r.body.guests.length,2);
+  server.close();
+  const settings=fs.readFileSync("settings/settings.js","utf8");
+  assert.ok(settings.includes("gkSyncNow")&&settings.includes("/v1/admin/guest-sync"),
+    "Dashboard sync button + endpoint wired");
+  assert.ok(settings.includes("Guest Receipts")&&settings.includes("anansi-guest-receipts"),
+    "receipts UI list present");
+  assert.ok((settings.match(/syncGuests\(false\)/g)||[]).length>=3,
+    "auto-sync on create/regenerate/revoke");
+  console.log("transport guest auto-sync tests ok");
+})().catch(e=>{console.error(e);process.exit(1);});
