@@ -10,3 +10,104 @@ assert.equal(t.authenticate(store,r2.secret,"song.generate").ok,true);
 assert.equal(r2.record.scopes[0],"song.generate","permissions survive rotation");
 t.revoke(store,"puppy");assert.equal(t.authenticate(store,r2.secret,"song.generate").error,"revoked");
 console.log("transport guest-key tests ok");
+
+/* Federation guest slice 1: auth swap, fixed-lane allowlist, accounting. */
+(async()=>{
+  const http=require("http");
+  const seen=[];const jobs=new Map();
+  const downstream=http.createServer((req,res)=>{
+    const cs=[];req.on("data",c=>cs.push(c));req.on("end",()=>{
+      seen.push({method:req.method,url:req.url,auth:req.headers.authorization,
+        guest:req.headers["x-anansi-guest"],body:Buffer.concat(cs).toString()});
+      const json=(c,o)=>{res.writeHead(c,{"content-type":"application/json"});res.end(JSON.stringify(o));};
+      if(req.headers.authorization!=="Bearer owner-pairing")return json(401,{error:"unauthorized"});
+      if(req.url==="/v1/health")return json(200,{ok:true,internals:"secret-detail"});
+      if(req.method==="POST"&&req.url==="/v1/jobs"){
+        const job=JSON.parse(Buffer.concat(cs).toString());
+        jobs.set(job.jobId,{state:"running"});
+        return json(202,{jobId:job.jobId,state:"running"});
+      }
+      const m=req.url.match(/^\/v1\/jobs\/([^/]+)(\/cancel)?$/);
+      if(m&&jobs.has(m[1])){
+        if(m[2])jobs.get(m[1]).state="cancelled";
+        else if(req.url.includes("finish"))jobs.get(m[1]).state="succeeded";
+        return json(200,{jobId:m[1],state:jobs.get(m[1]).state});
+      }
+      return json(404,{error:"nope"});
+    });
+  });
+  await new Promise(r=>downstream.listen(0,"127.0.0.1",r));
+  const dport=downstream.address().port;
+  const gstore={};
+  const frank=t.createGuest(gstore,{username:"frank",scopes:["image.generate"],allowance:{jobs:2}});
+  const other=t.createGuest(gstore,{username:"other",scopes:["image.generate"],allowance:{jobs:2}});
+  const server=t.createServer(gstore,"transport-owner",null,{
+    routes:{"/image/":{port:dport,scope:"image.generate",lane:"image",tag:"🖼"}},
+    ownerTokens:{image:"owner-pairing"}});
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  const base="http://127.0.0.1:"+server.address().port;
+  const call=async(method,path,secret,body)=>{
+    const r=await fetch(base+path,{method,headers:{authorization:"Bearer "+secret,
+      "content-type":"application/json"},body:body?JSON.stringify(body):undefined});
+    return {status:r.status,body:await r.json().catch(()=>({}))};
+  };
+  const fixedJob=id=>({contractVersion:"0.1",jobId:id,capability:"image.generate",
+    selection:{registryEntryId:t.FIXED_IMAGE_EXECUTABLE.registryEntryId},
+    privacy:{classification:"local-only"},
+    package:{intent:{prompt:"a wombat"},render:{takeCount:1,width:1024,height:1024,megapixels:1},
+      engineOptions:{comfyui:{workflowId:"gallery-krea-v1",workflowVersion:"1"}}}});
+  // Auth swap: guest secret terminates, downstream sees owner token + identity.
+  let r=await call("POST","/image/v1/jobs",frank.secret,fixedJob("job-1"));
+  assert.equal(r.status,202,"guest fixed-lane job accepted, no downstream 401");
+  const submitSeen=seen.find(s=>s.method==="POST"&&s.url==="/v1/jobs");
+  assert.equal(submitSeen.auth,"Bearer owner-pairing","owner token swapped server-side");
+  assert.ok(!JSON.stringify(seen).includes(frank.secret),"guest secret never travels downstream");
+  assert.equal(submitSeen.guest,"frank","non-secret guest identity attached");
+  assert.equal(gstore.guests[0].usage.jobs,1,"one allowance per accepted job");
+  // Polls free, concurrency 1.
+  r=await call("GET","/image/v1/jobs/job-1",frank.secret);
+  assert.equal(r.status,200);assert.equal(gstore.guests[0].usage.jobs,1,"poll consumes no allowance");
+  r=await call("POST","/image/v1/jobs",frank.secret,fixedJob("job-2"));
+  assert.equal(r.status,429,"concurrency one while job-1 active");
+  assert.equal(gstore.guests[0].usage.jobs,1,"refused submission consumes nothing");
+  // Other guest's job indistinguishable from nonexistent.
+  const mine=await call("GET","/image/v1/jobs/job-1",other.secret);
+  const ghost=await call("GET","/image/v1/jobs/does-not-exist",other.secret);
+  assert.equal(mine.status,404);assert.deepEqual(mine.body,ghost.body,"ownership hidden");
+  // Arbitrary graph / profile / profile-tests rejected before downstream.
+  const evil=fixedJob("job-evil");evil.package.engineOptions.comfyui.profile={graph:{1:{class_type:"X"}}};
+  r=await call("POST","/image/v1/jobs",frank.secret,evil);
+  assert.equal(r.status,403,"client-supplied graph refused");
+  const wrongLane=fixedJob("job-x");wrongLane.selection.registryEntryId="some-profile-id";
+  r=await call("POST","/image/v1/jobs",frank.secret,wrongLane);
+  assert.equal(r.status,403,"non-fixed executable refused");
+  r=await call("POST","/image/v1/profile-tests",frank.secret,{graph:{}});
+  assert.equal(r.status,403,"profile tests owner-only");
+  assert.ok(!seen.some(s=>s.url.includes("profile-tests")),"blocked route never proxied");
+  // Health minimal, no internals.
+  r=await call("GET","/image/v1/health",frank.secret);
+  assert.equal(r.status,200);assert.ok(!JSON.stringify(r.body).includes("secret-detail"));
+  // Cancel own job: no refund (Bradley decision), then next job accepted.
+  r=await call("POST","/image/v1/jobs/job-1/cancel",frank.secret,{});
+  assert.equal(r.status,200);assert.equal(gstore.guests[0].usage.jobs,1,"no cancel refund");
+  r=await call("POST","/image/v1/jobs",frank.secret,fixedJob("job-2"));
+  assert.equal(r.status,202);assert.equal(gstore.guests[0].usage.jobs,2);
+  // Idempotent resubmit does not double-count.
+  r=await call("POST","/image/v1/jobs",frank.secret,fixedJob("job-2"));
+  assert.equal(gstore.guests[0].usage.jobs,2,"idempotent resubmit free");
+  // Receipts: prompt body operator-visible, outcome/duration/allowance.
+  const receipt=gstore.receipts.find(x=>x.jobId==="job-1");
+  assert.equal(receipt.prompt,"a wombat");assert.equal(receipt.guest,"frank");
+  assert.equal(receipt.outcome,"cancelled");assert.equal(receipt.allowanceConsumed,1);
+  assert.equal(receipt.allowanceRemaining,1);assert.ok(receipt.durationMs>=0);
+  // Allowance exhausted: submit refused, poll of accepted job still works.
+  jobs.get("job-2").state="succeeded";
+  r=await call("GET","/image/v1/jobs/job-2",frank.secret);
+  assert.equal(r.body.state,"succeeded");
+  r=await call("POST","/image/v1/jobs",frank.secret,fixedJob("job-3"));
+  assert.equal(r.status,403);assert.equal(r.body.error,"allowance-exhausted");
+  r=await call("GET","/image/v1/jobs/job-2",frank.secret);
+  assert.equal(r.status,200,"exhaustion never strands finished takes");
+  server.close();downstream.close();
+  console.log("transport guest-generation slice 1 tests ok");
+})().catch(e=>{console.error(e);process.exit(1);});

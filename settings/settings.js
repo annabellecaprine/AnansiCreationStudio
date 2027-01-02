@@ -41,8 +41,12 @@
 $env:ANANSI_COURIER_HOST="0.0.0.0"; node courier/server.js --serve-gallery --adapter comfy
 # Booth courier (8766)
 node booth/server.js
-# Transport courier (8767)
-node transport/server.js</pre></div>
+# Transport courier (8767) — guest front door; set the owner pairing
+# tokens Transport swaps in server-side (guest secrets stop at Transport)
+$env:ANANSI_TRANSPORT_TOKEN="&lt;your Transport owner token&gt;"
+$env:ANANSI_TRANSPORT_IMAGE_TOKEN="&lt;Gallery courier pairing token&gt;"
+$env:ANANSI_TRANSPORT_SONG_TOKEN="&lt;Booth courier pairing token&gt;"
+node transport/courier.js</pre></div>
     <div class="card"><h3>🧪 Engine Profiles</h3><div id="epRoot"><p class="muted">Loading Engine Profiles…</p></div></div>
     <div class="card"><h3>🔑 Guest Keys</h3>
       <p class="muted">Let someone borrow your computer's generation power for a limited time. Copy-once secrets, hash-only storage. Library Sharing: Coming Soon.</p>

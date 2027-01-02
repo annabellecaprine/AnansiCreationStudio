@@ -1,10 +1,14 @@
 "use strict";
-/* Anansi Transport courier — one front door for image.generate (Gallery
-   courier :8765) and song.generate (Booth courier :8766).
-   Courier, not owner: transient routing + guest-key auth only.
+/* Anansi Transport courier — federation front door for guest generation.
+   Pattern: docs in FEDERATION-GUEST-GENERATION-ARCHITECTURE.md (workspace).
+   Guest secret terminates here: Transport authenticates the guest, checks
+   lane policy, and forwards approved jobs with the OWNER pairing token
+   server-side. Guests never address a courier, never supply a graph, and
+   see only their own jobs. Slice 1 (Bradley, Jan 1 2027): image lane,
+   fixed Krea executable only, FIFO, no cancel refund, 24h retention,
+   prompt bodies logged operator-visible in receipts.
    Guest keys: secret shown once, stored as SHA-256 hash, expiry/revoke
-   enforced here, logs use username+fingerprint, never the secret.
-   Spec: docs/GUEST-KEY-SPEC.md */
+   enforced here, logs use username+fingerprint, never the secret. */
 const http=require("http"),crypto=require("crypto"),fs=require("fs");
 function hashSecret(s){return crypto.createHash("sha256").update(String(s)).digest("hex");}
 function fingerprint(s){return hashSecret(s).slice(0,8);}
@@ -12,7 +16,7 @@ function createGuest(store,opts){
   const secret="anansi_"+crypto.randomBytes(24).toString("base64url");
   const rec={username:opts.username,label:opts.label||opts.username,
     scopes:opts.scopes||["image.generate"], // minimum by default
-    expiresAt:opts.expiresAt||new Date(Date.now()+7*864e5).toISOString(), // default expiry
+    expiresAt:opts.expiresAt||new Date(Date.now()+7*864e5).toISOString(),
     createdAt:new Date().toISOString(),revoked:false,
     secretHash:hashSecret(secret),fingerprint:fingerprint(secret),
     usage:{jobs:0},allowance:opts.allowance||{jobs:50}};
@@ -25,53 +29,231 @@ function regenerate(store,username){
   if(!r)return null;
   const secret="anansi_"+crypto.randomBytes(24).toString("base64url");
   r.secretHash=hashSecret(secret);r.fingerprint=fingerprint(secret);r.revoked=false;
-  return {record:publicRecord(r),secret}; // permissions/usage/history survive
+  return {record:publicRecord(r),secret};
 }
 function revoke(store,username){const r=(store.guests||[]).find(g=>g.username===username);
   if(r)r.revoked=true;return !!r;}
-function authenticate(store,secret,scope){
+function authenticate(store,secret,scope,opts){
   if(!secret)return{ok:false,error:"missing-key"};
   const h=hashSecret(secret);
-  const r=(store.guests||[]).find(g=>crypto.timingSafeEqual(Buffer.from(g.secretHash),Buffer.from(h)));
+  const r=(store.guests||[]).find(g=>g.secretHash&&g.secretHash.length===h.length&&
+    crypto.timingSafeEqual(Buffer.from(g.secretHash),Buffer.from(h)));
   if(!r)return{ok:false,error:"unknown-key"};
   if(r.revoked)return{ok:false,error:"revoked",username:r.username};
   if(Date.parse(r.expiresAt)<=Date.now())return{ok:false,error:"expired",username:r.username};
   if(scope&&!r.scopes.includes(scope))return{ok:false,error:"scope-denied",username:r.username};
-  if(r.usage.jobs>=(r.allowance.jobs??Infinity))return{ok:false,error:"allowance-exhausted",username:r.username};
+  // Allowance gates NEW submissions only; polls/content of accepted jobs
+  // stay free so a guest never loses a finished take mid-poll.
+  if(!(opts&&opts.skipAllowance)&&r.usage.jobs>=(r.allowance.jobs??Infinity))
+    return{ok:false,error:"allowance-exhausted",username:r.username};
   return{ok:true,guest:publicRecord(r)};
 }
-const ROUTES={"/image/":{port:8765,scope:"image.generate"},"/song/":{port:8766,scope:"song.generate"}};
-function createServer(store,ownerToken,storePath){
-  return http.createServer((req,res)=>{
-    const send=(c,o)=>{res.writeHead(c,{"content-type":"application/json","access-control-allow-origin":"*"});res.end(JSON.stringify(o));};
-    if(req.url==="/v1/health")return send(200,{ok:true,service:"anansi-transport",routes:Object.keys(ROUTES)});
-    const prefix=Object.keys(ROUTES).find(p=>req.url.startsWith(p));
-    if(!prefix)return send(404,{error:"unknown-route"});
-    const auth=req.headers.authorization||"";
-    const secret=auth.replace(/^Bearer\s+/,"");
-    const isOwner=ownerToken&&secret===ownerToken;
-    if(!isOwner){
-      const a=authenticate(store,secret,ROUTES[prefix].scope);
-      if(!a.ok)return send(401,{error:a.error});
-      const rec=store.guests.find(g=>g.username===a.guest.username);rec.usage.jobs++; if(storePath){try{fs.writeFileSync(storePath,JSON.stringify(store,null,2));}catch(e){}}
-      console.log("transport job guest="+a.guest.username+" fp="+a.guest.fingerprint+" route="+prefix);
+const ROUTES={"/image/":{port:8765,scope:"image.generate",lane:"image",tag:"🖼"},
+              "/song/":{port:8766,scope:"song.generate",lane:"song",tag:"🎵"}};
+/* Approved guest executables, server-side. Slice 1: fixed Krea lane only.
+   Approved Engine Profiles (id+version+graph hash) join this list later;
+   a client-supplied graph is never an approval. */
+const FIXED_IMAGE_EXECUTABLE={registryEntryId:"krea2-turbo-local-comfyui-gallery-krea-v1",
+  name:"🎨 Krea 2 Turbo — Local ComfyUI (default lane)"};
+const GUEST_CAPS={maxBodyBytes:256*1024,maxPromptChars:4000,maxDimension:1536,
+  maxMegapixels:2,submissionsPerMinute:6,concurrency:1,retentionMs:24*3600*1000};
+const TERMINAL=new Set(["succeeded","failed","cancelled"]);
+function containsGraphKey(v,depth){
+  if(!v||typeof v!=="object"||depth>8)return false;
+  for(const[k,val]of Object.entries(v)){
+    if(k==="profile"||k==="graph"||k==="profileTests")return true;
+    if(containsGraphKey(val,depth+1))return true;
+  }
+  return false;
+}
+/* Returns null when the envelope is an approved fixed-lane guest job,
+   else a plain refusal reason. */
+function guestJobRefusal(job){
+  if(!job||typeof job!=="object"||Array.isArray(job))return"job envelope is not an object";
+  if(containsGraphKey(job,0))return"guests may not supply an Engine Profile or graph";
+  if(job.capability!=="image.generate")return"guests may submit image.generate jobs only";
+  if(!job.jobId||typeof job.jobId!=="string")return"jobId is required";
+  if(!job.selection||job.selection.registryEntryId!==FIXED_IMAGE_EXECUTABLE.registryEntryId)
+    return"guests may run the fixed Krea lane only";
+  const pkg=job.package||{},prompt=String((pkg.intent||{}).prompt||"");
+  if(!prompt.trim())return"package.intent.prompt is required";
+  if(prompt.length>GUEST_CAPS.maxPromptChars)return"prompt exceeds guest cap";
+  const render=pkg.render||{};
+  if(render.takeCount!=null&&render.takeCount!==1)return"guests get one take per job";
+  for(const d of["width","height"])
+    if(render[d]!=null&&Number(render[d])>GUEST_CAPS.maxDimension)
+      return"render."+d+" exceeds guest cap "+GUEST_CAPS.maxDimension;
+  if(render.megapixels!=null&&Number(render.megapixels)>GUEST_CAPS.maxMegapixels)
+    return"render.megapixels exceeds guest cap "+GUEST_CAPS.maxMegapixels;
+  return null;
+}
+function createServer(store,ownerToken,storePath,opts){
+  opts=opts||{};
+  const routes=Object.assign({},ROUTES,opts.routes||{});
+  const caps=Object.assign({},GUEST_CAPS,opts.caps||{});
+  // Downstream owner pairing tokens, operator machine only. Fall back to
+  // the Transport owner token when a lane shares it.
+  const laneToken=lane=>(opts.ownerTokens&&opts.ownerTokens[lane])||ownerToken;
+  store.guests=store.guests||[];store.guestJobs=store.guestJobs||{};store.receipts=store.receipts||[];
+  const submitTimes=new Map(); // username -> [timestamps] rate limit
+  let submitChain=Promise.resolve(); // FIFO submission order
+  const persist=()=>{if(storePath){try{fs.writeFileSync(storePath,JSON.stringify(store,null,2));}catch(e){}}};
+  const prune=()=>{
+    const cutoff=Date.now()-caps.retentionMs;
+    store.receipts=store.receipts.filter(r=>Date.parse(r.finishedAt||r.submittedAt)>cutoff);
+    for(const[id,j]of Object.entries(store.guestJobs))
+      if(j.finishedAt&&Date.parse(j.finishedAt)<=cutoff)delete store.guestJobs[id];
+  };
+  function downstream(route,method,path,body,guest){
+    return new Promise(resolve=>{
+      const headers={"content-type":"application/json",
+        authorization:"Bearer "+laneToken(route.lane)};
+      if(guest){headers["x-anansi-guest"]=guest.username;
+        headers["x-anansi-guest-fingerprint"]=guest.fingerprint;}
+      const up=http.request({host:"127.0.0.1",port:route.port,path,method,headers},u=>{
+        const uc=[];u.on("data",c=>uc.push(c));
+        u.on("end",()=>resolve({status:u.statusCode,headers:u.headers,body:Buffer.concat(uc)}));});
+      up.on("error",()=>resolve(null));
+      up.end(body&&body.length?body:undefined);
+    });
+  }
+  const relay=(res,r)=>{res.writeHead(r.status,
+    {"content-type":r.headers["content-type"]||"application/json",
+     "access-control-allow-origin":"*"});res.end(r.body);};
+  function noteJobState(jobId,state){
+    const j=store.guestJobs[jobId];if(!j||!state)return;
+    j.state=state;
+    if(TERMINAL.has(state)&&!j.finishedAt){
+      j.finishedAt=new Date().toISOString();
+      const r=store.receipts.find(x=>x.jobId===jobId);
+      if(r){r.outcome=state;r.finishedAt=j.finishedAt;
+        r.durationMs=Date.parse(j.finishedAt)-Date.parse(r.submittedAt);}
+      persist();
     }
-    const target="http://127.0.0.1:"+ROUTES[prefix].port+req.url.slice(prefix.length-1);
-    const chunks=[];req.on("data",c=>chunks.push(c));req.on("end",()=>{
+  }
+  async function refreshActive(guest,route){
+    for(const[id,j]of Object.entries(store.guestJobs)){
+      if(j.username!==guest.username||TERMINAL.has(j.state))continue;
+      const r=await downstream(route,"GET","/v1/jobs/"+encodeURIComponent(id),null,guest);
+      if(r&&r.status<300){try{noteJobState(id,JSON.parse(r.body.toString("utf8")).state);}catch(e){}}
+    }
+  }
+  async function handleGuestSubmit(req,res,route,guest,body,send){
+    let job;try{job=JSON.parse(body.toString("utf8")||"{}");}
+    catch(e){return send(400,{error:"invalid-json"});}
+    const refusal=guestJobRefusal(job);
+    if(refusal)return send(403,{error:"guest-job-refused",message:refusal});
+    const rec=store.guests.find(g=>g.username===guest.username);
+    // Idempotent resubmission of own accepted job: no double count.
+    const existing=store.guestJobs[job.jobId];
+    if(existing&&existing.username===guest.username){
+      const r=await downstream(route,"GET","/v1/jobs/"+encodeURIComponent(job.jobId),null,guest);
+      if(!r)return send(502,{error:"engine-courier-offline",route:"/image/"});
+      return relay(res,r);
+    }
+    if(existing)return send(404,{error:"job-not-found"}); // someone else's id: indistinguishable
+    if(rec.usage.jobs>=(rec.allowance.jobs??Infinity))
+      return send(403,{error:"allowance-exhausted"});
+    const now=Date.now(),times=(submitTimes.get(guest.username)||[]).filter(t=>now-t<60000);
+    if(times.length>=caps.submissionsPerMinute)return send(429,{error:"guest-rate-limited"});
+    await refreshActive(guest,route);
+    const active=Object.values(store.guestJobs)
+      .filter(j=>j.username===guest.username&&!TERMINAL.has(j.state)).length;
+    if(active>=caps.concurrency)return send(429,{error:"guest-busy",
+      message:"One active guest job at a time; poll or cancel the current job."});
+    times.push(now);submitTimes.set(guest.username,times);
+    const r=await downstream(route,"POST","/v1/jobs",body,guest);
+    if(!r)return send(502,{error:"engine-courier-offline",route:"/image/"});
+    if(r.status>=200&&r.status<300){
+      rec.usage.jobs++; // accepted jobs only
+      const submittedAt=new Date().toISOString();
+      store.guestJobs[job.jobId]={username:guest.username,fingerprint:guest.fingerprint,
+        lane:route.lane,executable:FIXED_IMAGE_EXECUTABLE.registryEntryId,
+        state:"queued",submittedAt,finishedAt:null};
+      store.receipts.push({jobId:job.jobId,guest:guest.username,
+        fingerprint:guest.fingerprint,lane:route.tag+" "+route.lane,
+        executable:FIXED_IMAGE_EXECUTABLE.name,
+        registryEntryId:FIXED_IMAGE_EXECUTABLE.registryEntryId,
+        prompt:String(job.package.intent.prompt), // operator-visible by decision
+        submittedAt,finishedAt:null,durationMs:null,outcome:"accepted",
+        allowanceConsumed:1,
+        allowanceRemaining:(rec.allowance.jobs??Infinity)-rec.usage.jobs});
+      persist();
+      console.log("transport guest job accepted guest="+guest.username+
+        " fp="+guest.fingerprint+" job="+job.jobId);
+    }
+    return relay(res,r);
+  }
+  return http.createServer((req,res)=>{
+    const send=(c,o)=>{res.writeHead(c,{"content-type":"application/json",
+      "access-control-allow-origin":"*",
+      "access-control-allow-headers":"Authorization, Content-Type",
+      "access-control-allow-methods":"GET, POST, OPTIONS"});res.end(JSON.stringify(o));};
+    if(req.method==="OPTIONS")return send(204,{});
+    const url=new URL(req.url,"http://127.0.0.1");
+    if(url.pathname==="/v1/health")
+      return send(200,{ok:true,service:"anansi-transport",routes:Object.keys(routes)});
+    const prefix=Object.keys(routes).find(p=>url.pathname.startsWith(p));
+    if(!prefix)return send(404,{error:"unknown-route"});
+    const route=routes[prefix],downPath=url.pathname.slice(prefix.length-1)+url.search;
+    const secret=(req.headers.authorization||"").replace(/^Bearer\s+/,"");
+    const isOwner=!!ownerToken&&secret===ownerToken;
+    const chunks=[];let size=0,tooLarge=false;
+    req.on("data",c=>{size+=c.length;
+      if(!isOwner&&size>caps.maxBodyBytes)tooLarge=true;else chunks.push(c);});
+    req.on("end",async()=>{
       const body=Buffer.concat(chunks);
-      const up=http.request(target,{method:req.method,headers:{"content-type":req.headers["content-type"]||"application/json",authorization:auth}},u=>{
-        const uc=[];u.on("data",c=>uc.push(c));u.on("end",()=>{
-          res.writeHead(u.statusCode,{"content-type":u.headers["content-type"]||"application/json","access-control-allow-origin":"*"});
-          res.end(Buffer.concat(uc));});});
-      up.on("error",()=>send(502,{error:"engine-courier-offline",route:prefix}));
-      up.end(body);});
+      if(isOwner){ // owner: full proxy, downstream token swapped server-side
+        const r=await downstream(route,req.method,downPath,body,null);
+        if(!r)return send(502,{error:"engine-courier-offline",route:prefix});
+        return relay(res,r);
+      }
+      const a=authenticate(store,secret,route.scope,{skipAllowance:true});
+      if(!a.ok)return send(401,{error:a.error});
+      const guest=a.guest;prune();
+      if(tooLarge)return send(413,{error:"guest-request-too-large"});
+      // Slice 1 guest surface: image lane only, fixed executable only.
+      if(route.lane!=="image")return send(403,{error:"guest-lane-not-open",
+        message:"Guest generation is open on the image lane only for now."});
+      if(req.method==="GET"&&downPath==="/v1/health"){
+        const r=await downstream(route,"GET","/v1/health",null,guest);
+        return send(r&&r.status<300?200:502,
+          {ok:!!(r&&r.status<300),lane:"🖼 image",executable:FIXED_IMAGE_EXECUTABLE.name});
+      }
+      if(req.method==="POST"&&downPath==="/v1/jobs"){
+        // FIFO: submissions serialize in arrival order.
+        submitChain=submitChain.then(()=>handleGuestSubmit(req,res,route,guest,body,send))
+          .catch(()=>{try{send(500,{error:"transport-error"});}catch(e){}});
+        return;
+      }
+      const m=downPath.match(/^\/v1\/jobs\/([^/]+)(\/cancel|\/takes\/[^/]+\/content)?$/);
+      if(m&&((!m[2]&&req.method==="GET")||(m[2]==="/cancel"&&req.method==="POST")||
+             (m[2]&&m[2].endsWith("/content")&&req.method==="GET"))){
+        const jobId=decodeURIComponent(m[1]),own=store.guestJobs[jobId];
+        if(!own||own.username!==guest.username)
+          return send(404,{error:"job-not-found"}); // indistinguishable
+        const r=await downstream(route,req.method,downPath,body,guest);
+        if(!r)return send(502,{error:"engine-courier-offline",route:prefix});
+        if(!m[2]||m[2]==="/cancel"){
+          try{noteJobState(jobId,JSON.parse(r.body.toString("utf8")).state);}catch(e){}
+        }
+        return relay(res,r); // polls/content/cancel: no allowance, no refund
+      }
+      // Profile tests, arbitrary graphs, registry, health internals: owner only.
+      return send(403,{error:"guest-route-denied",
+        message:"Guests may submit fixed-lane jobs and retrieve their own jobs only."});
+    });
   });
 }
 if(require.main===module){
   const storePath=process.env.ANANSI_TRANSPORT_STORE||"transport-guests.json";
   let store={guests:[]};try{store=JSON.parse(fs.readFileSync(storePath,"utf8"));}catch(e){}
   const port=Number(process.env.ANANSI_TRANSPORT_PORT||8767);
-  createServer(store,process.env.ANANSI_TRANSPORT_TOKEN,storePath).listen(port,process.env.ANANSI_TRANSPORT_HOST||"127.0.0.1",
+  createServer(store,process.env.ANANSI_TRANSPORT_TOKEN,storePath,{
+    ownerTokens:{image:process.env.ANANSI_TRANSPORT_IMAGE_TOKEN,
+                 song:process.env.ANANSI_TRANSPORT_SONG_TOKEN}
+  }).listen(port,process.env.ANANSI_TRANSPORT_HOST||"127.0.0.1",
     ()=>console.log("Anansi Transport courier port "+port+" image->8765 song->8766"));
 }
-module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,fingerprint,createServer,ROUTES};
+module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,
+  fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,GUEST_CAPS,guestJobRefusal};
