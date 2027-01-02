@@ -19,6 +19,37 @@
     return [0,1,2].map(function(){return WORDS[pick(WORDS.length)];}).join("-");
   }
   function laneLabel(lane){return lane==="song"?"generate music":"generate images";}
+  /* A pass carrying a loopback Transport URL only works on the
+     operator's own computer (Bradley's Slice A test, Jan 2 2027: the
+     prefilled last-used URL was 127.0.0.1). Same-machine testing is
+     legitimate, so this warns and asks — it never blocks outright. */
+  function transportUrlCheck(raw){
+    var text=String(raw==null?"":raw).trim();
+    if(!text)return {valid:false,loopback:false,host:"",
+      warning:"Enter the Transport URL guests will connect to."};
+    var parsed=null;
+    try{parsed=new URL(text);}catch(e){
+      if(text.indexOf("://")===-1){
+        try{parsed=new URL("http://"+text);}catch(e2){parsed=null;}}}
+    if(!parsed||!parsed.hostname)
+      return {valid:false,loopback:false,host:"",
+        warning:"That Transport URL does not parse — use a form like "+
+          "http://<computer-IP>:8767/image or a tunnel URL."};
+    var host=parsed.hostname.toLowerCase().replace(/^\[|\]$/g,"")
+      .replace(/\.$/,"");
+    var v4=host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    var loopback=host==="localhost"||/\.localhost$/.test(host)||
+      host==="::1"||host==="0.0.0.0"||
+      (!!v4&&Number(v4[1])===127&&v4.slice(1).every(function(o){
+        return Number(o)<=255;}));
+    return {valid:true,loopback:loopback,host:host,
+      warning:loopback
+        ?"⚠ This Transport URL ("+host+") only works on this computer. "+
+          "A guest on another machine cannot reach it — for them use "+
+          "the LAN address (http://<computer-IP>:8767/image) or a "+
+          "tunnel URL. Same-machine testing is fine."
+        :""};
+  }
   /* Boilerplate rendered from the key's actual permissions. Operator
      notes append under their own heading; they never replace clauses. */
   function renderTerms(opts){
@@ -105,5 +136,6 @@
   }
   return {TERMS_VERSION:TERMS_VERSION,ITERATIONS:ITERATIONS,
     generatePassphrase:generatePassphrase,renderTerms:renderTerms,
+    transportUrlCheck:transportUrlCheck,
     sha256Hex:sha256Hex,encryptPass:encryptPass,decryptPass:decryptPass};
 });

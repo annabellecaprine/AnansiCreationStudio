@@ -66,6 +66,7 @@ node transport/courier.js</pre></div>
       <fieldset><legend>🎟 Guest pass (optional)</legend>
         <p class="muted">An encrypted pass file carrying the credentials and the terms, opened with a passphrase you share separately. The guest imports it and Gallery configures itself — no copy-paste secrets.</p>
         <p><label>Transport URL <input id="gkPassUrl" value="${esc(load('anansi-guest-pass-url','http://127.0.0.1:8767/image'))}" autocomplete="off" style="width:260px"></label></p>
+        <p id="gkPassUrlWarn" role="alert" hidden></p>
         <p><label>Operator notes (appended to terms) <input id="gkPassNotes" placeholder="e.g. Daytime only, please" autocomplete="off" style="width:260px"></label></p>
         <p><label>Pass passphrase <input id="gkPassPhrase" autocomplete="off" placeholder="generated on create if blank"></label>
         <span class="muted">Shown once in the result, never stored.</span></p></fieldset>
@@ -226,6 +227,17 @@ node transport/courier.js</pre></div>
         ' · Library sharing coming soon · Expires in '+exp+' hours · '+
         (work==='unlimited'?'Unlimited jobs':'Up to '+$('gkJobs').value+' jobs');};
     mount.addEventListener('input',preview);preview();
+    // Loopback Transport URL in a pass only reaches this computer;
+    // warn inline as the operator types/prefills (guest-pass.js may
+    // still be loading — its onload re-runs this via the window hook).
+    const passUrlWarn=()=>{const el=$('gkPassUrlWarn'),field=$('gkPassUrl');
+      if(!el||!field)return;
+      const GP=window.AnansiGuestPass;
+      const check=GP&&GP.transportUrlCheck?GP.transportUrlCheck(field.value):null;
+      el.hidden=!check||!check.warning;
+      el.textContent=check?check.warning:'';};
+    window.__anansiPassUrlWarn=passUrlWarn;
+    $('gkPassUrl').addEventListener('input',passUrlWarn);passUrlWarn();
     const syncGuests=async(rerender)=>{
       const cfg={url:($('gkSyncUrl')?.value||'').trim().replace(/\/$/,''),token:$('gkSyncToken')?.value||''};
       const status=document.getElementById('gkSyncStatus'); // fresh: render() may have replaced it
@@ -274,6 +286,11 @@ node transport/courier.js</pre></div>
       const GP=window.AnansiGuestPass;
       if(!GP)return alert('Guest pass module unavailable — reload Settings.');
       const url=$('gkPassUrl').value.trim(),notes=$('gkPassNotes').value;
+      const urlCheck=GP.transportUrlCheck(url);
+      if(!urlCheck.valid)return alert(urlCheck.warning);
+      if(urlCheck.loopback&&!confirm(urlCheck.warning+
+        '\n\nCreate the pass with this same-machine URL anyway?'))
+        return; // cancelled: no key created, no pass downloaded
       let phrase=$('gkPassPhrase').value.trim()||GP.generatePassphrase();
       const made=await createGuest();if(!made)return;
       save('anansi-guest-pass-url',url);
@@ -338,5 +355,6 @@ node transport/courier.js</pre></div>
   if(!window.AnansiGuestPass){
     const base=location.pathname.includes('/dashboard/')?'../settings/':'settings/';
     const s=document.createElement('script');s.src=base+'guest-pass.js';
+    s.onload=()=>{if(window.__anansiPassUrlWarn)window.__anansiPassUrlWarn();};
     document.body.appendChild(s);}
 })();

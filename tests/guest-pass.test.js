@@ -37,6 +37,29 @@ const gp=require("../settings/guest-pass.js");
   await assert.rejects(()=>gp.decryptPass({kind:"nope"},"x"),/not a guest pass/);
   await assert.rejects(()=>gp.decryptPass("not json","x"),/not a guest pass/);
   assert.ok(/^[a-z]+-[a-z]+-[a-z]+$/.test(gp.generatePassphrase()));
+
+  // Loopback Transport URL warning: same-machine only, warn + confirm.
+  for(const u of ["http://127.0.0.1:8767/image","http://127.5.0.9:8767/image",
+      "http://localhost:8767/image","https://foo.localhost/image",
+      "http://[::1]:8767/image","http://0.0.0.0:8767/image",
+      "127.0.0.1:8767/image","http://LOCALHOST.:8767/image"]){
+    const c=gp.transportUrlCheck(u);
+    assert.ok(c.valid&&c.loopback,u+" flagged loopback");
+    assert.ok(/only works on this computer/.test(c.warning),u+" warns plainly");
+    assert.ok(/LAN address/.test(c.warning)&&/tunnel/.test(c.warning),
+      u+" warning names the alternatives");
+  }
+  for(const u of ["http://192.168.1.250:8767/image","http://10.0.0.5:8767/image",
+      "https://guest.example.com/image","https://abc.trycloudflare.com/image",
+      "http://my-pc.local:8767/image","http://128.0.0.1:8767/image"]){
+    const c=gp.transportUrlCheck(u);
+    assert.ok(c.valid&&!c.loopback&&c.warning==="",u+" not flagged");
+  }
+  for(const u of ["","   ","http://","://nope",null,undefined]){
+    const c=gp.transportUrlCheck(u);
+    assert.ok(!c.valid&&!c.loopback&&c.warning.length>0,
+      JSON.stringify(u)+" invalid handled plainly");
+  }
   console.log("guest-pass tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
 
