@@ -43,6 +43,7 @@ $env:ANANSI_COURIER_HOST="0.0.0.0"; node courier/server.js --serve-gallery --ada
 node booth/server.js
 # Transport courier (8767)
 node transport/server.js</pre></div>
+    <div class="card"><h3>🧪 Engine Profiles</h3><div id="epRoot"><p class="muted">Loading Engine Profiles…</p></div></div>
     <div class="card"><h3>🔑 Guest Keys</h3>
       <p class="muted">Let someone borrow your computer's generation power for a limited time. Copy-once secrets, hash-only storage. Library Sharing: Coming Soon.</p>
       <p><label>Guest Label <input id="gkLabel" placeholder="Who is this for?" autocomplete="off"></label></p>
@@ -79,6 +80,67 @@ node transport/server.js</pre></div>
       <p id="dzStatus"></p></div>
     </div>`;
     wire(pool,guests,sched);
+    mountEngineProfiles();
+  }
+  // Engine Profiles slice 1: registry cards + upload/map/save. Test generation
+  // is honest-unavailable until slice 2 wires the courier — never a fake pass,
+  // so a saved profile stays "assumed working" on this machine until then.
+  let epDraft=null;
+  function mountEngineProfiles(){
+    const rootEl=document.getElementById('epRoot'); if(!rootEl)return;
+    const draw=()=>{
+      const EP=window.AnansiEngineProfiles;
+      if(!EP){rootEl.innerHTML='<p class="muted">Engine Profiles module unavailable.</p>';return;}
+      const profiles=load(EP.REGISTRY_KEY,[]), machine=EP.machineId(localStorage);
+      const cards=profiles.map((p,i)=>`<div class="card"><strong>${EP.capabilityEmoji(p.capability)} ${esc(p.name)}</strong>
+        <br>${esc(p.capability)} · v${esc(p.version)}<br>${EP.statusLabel(EP.profileStatus(p,machine))}
+        <br><span class="muted">${(p.manifest||[]).map(m=>esc(m.file)+' → '+esc(m.path)).join('<br>')||'No file requirements derived'}</span>
+        ${p.visualMapName?'<br><span class="muted">🗺 Visual map: '+esc(p.visualMapName)+'</span>':''}
+        <br><button data-ep-test="${i}">▶ Test generation</button> <button data-ep-del="${i}">Delete</button>
+        <span class="muted" data-ep-test-note="${i}"></span></div>`).join('');
+      rootEl.innerHTML=`<p class="muted">A recipe that actually drives generation: ComfyUI workflow + mapped slots + requirements. Handcuffs on Comfy, not on any one model.</p>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">${cards}
+      <div class="card"><strong>+ Add profile</strong>
+        <p><label>Name <input id="epName" placeholder="Frank Flux" autocomplete="off"></label></p>
+        <p><label>Type <select id="epCap">${Object.keys(EP.CAPABILITY_EMOJI).map(c=>`<option value="${c}">${EP.capabilityEmoji(c)} ${c}</option>`).join('')}</select></label></p>
+        <p><label>ComfyUI Workflow API JSON <input type="file" id="epGraph" accept=".json"></label></p>
+        <p><label>Visual map image (optional) <input type="file" id="epVisual" accept="image/*"></label></p>
+        <p id="epDraft" class="muted">Upload a workflow to map its slots.</p>
+        <button id="epSave" disabled>Save profile</button></div></div>`;
+      rootEl.querySelectorAll('[data-ep-test]').forEach(b=>b.onclick=()=>{
+        rootEl.querySelector('[data-ep-test-note="'+b.dataset.epTest+'"]').textContent=
+          ' ○ Test unavailable — courier wiring lands in slice 2. Profile stays assumed working.';});
+      rootEl.querySelectorAll('[data-ep-del]').forEach(b=>b.onclick=()=>{
+        if(!confirm('Delete profile '+profiles[b.dataset.epDel].name+'?'))return;
+        profiles.splice(b.dataset.epDel,1);save(EP.REGISTRY_KEY,profiles);draw();});
+      const graphInput=document.getElementById('epGraph');
+      graphInput.onchange=async()=>{
+        const f=graphInput.files[0]; if(!f)return;
+        try{
+          const {graph,nodes}=EP.parseWorkflow(await f.text());
+          const slots=EP.detectSlots(nodes), manifest=EP.deriveManifest(nodes);
+          epDraft={graph,slots,manifest};
+          document.getElementById('epDraft').innerHTML='<strong>Map slots</strong> (auto-detected, unmapped values frozen):<br>'+
+            (slots.map(s=>esc(s.label)+' → '+esc(s.classType)+' #'+esc(s.nodeId)+' ✓ auto').join('<br>')||'No slots detected')+
+            '<br><strong>Requirements:</strong><br>'+(manifest.map(m=>esc(m.file)+' → '+esc(m.path)).join('<br>')||'None derived');
+          document.getElementById('epSave').disabled=false;
+        }catch(e){epDraft=null;document.getElementById('epSave').disabled=true;
+          document.getElementById('epDraft').textContent='⚠ '+e.message;}
+      };
+      document.getElementById('epSave').onclick=()=>{
+        if(!epDraft)return;
+        const visual=document.getElementById('epVisual').files[0];
+        profiles.push(EP.makeProfile({name:document.getElementById('epName').value.trim()||'Untitled profile',
+          capability:document.getElementById('epCap').value,graph:epDraft.graph,slots:epDraft.slots,
+          manifest:epDraft.manifest,visualMapName:visual?visual.name:null}));
+        save(EP.REGISTRY_KEY,profiles);epDraft=null;
+        notice='Engine Profile saved — assumed working until a test generation confirms it on this machine.';render();
+      };
+    };
+    if(window.AnansiEngineProfiles){draw();return;}
+    const base=location.pathname.includes('/dashboard/')?'../settings/':'settings/';
+    const s=document.createElement('script');s.src=base+'engine-profiles.js';
+    s.onload=draw;s.onerror=draw;document.body.appendChild(s);
   }
   function wire(pool,guests,sched){
     const $=id=>document.getElementById(id);
