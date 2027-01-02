@@ -60,6 +60,14 @@ const gp=require("../settings/guest-pass.js");
     assert.ok(!c.valid&&!c.loopback&&c.warning.length>0,
       JSON.stringify(u)+" invalid handled plainly");
   }
+  // Slice B terms clause follows IP policy.
+  const pauseTerms=gp.renderTerms({label:"bob",lane:"image",allowance:10,ipPolicy:"pause"});
+  assert.ok(pauseTerms.includes("pause automatically if your connection address changes rapidly"));
+  assert.ok(pauseTerms.includes("contact the operator to re-enable"));
+  const revokeTerms=gp.renderTerms({label:"bob",lane:"image",allowance:10,ipPolicy:"revoke"});
+  assert.ok(revokeTerms.includes("revoked automatically if your connection address changes rapidly"));
+  const offTerms=gp.renderTerms({label:"bob",lane:"image",allowance:10,ipPolicy:"off"});
+  assert.ok(!offTerms.includes("connection address changes"),"off policy adds no clause");
   console.log("guest-pass tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
 

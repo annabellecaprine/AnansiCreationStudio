@@ -12,12 +12,81 @@
 const http=require("http"),crypto=require("crypto"),fs=require("fs");
 function hashSecret(s){return crypto.createHash("sha256").update(String(s)).digest("hex");}
 function fingerprint(s){return hashSecret(s).slice(0,8);}
+/* IP binding (Slice B, Bradley Jan 2 2027): same key from a different
+   IP inside the quiet window is a sharing/leak signal. Policy per key:
+   off / pause (default for new keys) / revoke. Records created before
+   Slice B carry no ipPolicy and are treated as Off — existing guests
+   are never surprised; the operator opts them in by editing policy. */
+function normalizeIpPolicy(v,fallback){
+  if(!v||typeof v!=="object")return fallback||null;
+  const mode=["off","pause","revoke"].includes(v.mode)?v.mode:"pause";
+  const q=Number(v.quietMinutes);
+  return {mode,quietMinutes:Number.isFinite(q)&&q>=0?Math.min(q,10080):60};
+}
+function normalizeIp(ip){
+  let s=String(ip||"").trim().toLowerCase();
+  if(s.startsWith("::ffff:"))s=s.slice(7);
+  return s.slice(0,64);
+}
+/* Source IP: socket address on LAN. Forwarded headers are trusted ONLY
+   in tunnel mode (ANANSI_TRANSPORT_TRUST_FORWARDED_IP=1), where the
+   tunnel is the only way in; on direct LAN anyone could forge them. */
+function sourceIp(req,trustForwarded){
+  if(trustForwarded){
+    const cf=req.headers["cf-connecting-ip"];
+    if(cf)return normalizeIp(String(cf).split(",")[0]);
+    const xf=req.headers["x-forwarded-for"];
+    if(xf)return normalizeIp(String(xf).split(",")[0]);
+  }
+  return normalizeIp(req.socket&&req.socket.remoteAddress);
+}
+/* Check (and mutate) binding for an authenticated guest request.
+   Returns {ok:true,event?} or {ok:false,error,message} with a plain
+   refusal that leaks no addresses. Audit entries land in receipts. */
+function checkIpBinding(store,rec,ip,nowMs){
+  const now=nowMs||Date.now(),at=new Date(now).toISOString();
+  const policy=normalizeIpPolicy(rec.ipPolicy,{mode:"off",quietMinutes:60});
+  if(rec.paused)return {ok:false,error:"guest-paused",
+    message:"This guest pass is paused. Contact the operator."};
+  if(!ip)return {ok:true};
+  if(!rec.ipBinding||!rec.ipBinding.ip){
+    rec.ipBinding={ip,boundAt:at,lastSeenAt:at};
+    return {ok:true,event:{type:"ip-bound",to:ip,at}};
+  }
+  const b=rec.ipBinding;
+  if(b.ip===ip){b.lastSeenAt=at;return {ok:true};}
+  const quietMs=policy.quietMinutes*60000;
+  if(policy.mode==="off"||now-Date.parse(b.lastSeenAt||b.boundAt)>=quietMs){
+    const from=b.ip;
+    rec.ipBinding={ip,boundAt:at,lastSeenAt:at};
+    return {ok:true,event:{type:"ip-rebound",from,to:ip,at}};
+  }
+  // Different IP inside the quiet window: sharing/leak signal.
+  const audit={audit:policy.mode==="revoke"?"ip-auto-revoke":"ip-pause",
+    jobId:null,guest:rec.username,fingerprint:rec.fingerprint,
+    boundIp:b.ip,seenIp:ip,submittedAt:at,finishedAt:at,durationMs:0,
+    outcome:policy.mode==="revoke"?"auto-revoked — IP change":"paused — IP change",
+    prompt:"",allowanceConsumed:0,
+    allowanceRemaining:(rec.allowance.jobs??Infinity)-rec.usage.jobs};
+  store.receipts=store.receipts||[];store.receipts.push(audit);
+  if(policy.mode==="revoke"){
+    rec.revoked=true;
+    rec.autoRevoked={at,boundIp:b.ip,seenIp:ip,reason:"ip-change"};
+    return {ok:false,error:"guest-revoked",audit,
+      message:"This guest pass is no longer active. Contact the operator."};
+  }
+  rec.paused={at,boundIp:b.ip,seenIp:ip,reason:"ip-change"};
+  return {ok:false,error:"guest-paused",audit,
+    message:"This guest pass is paused. Contact the operator."};
+}
 function createGuest(store,opts){
   const secret="anansi_"+crypto.randomBytes(24).toString("base64url");
   const rec={username:opts.username,label:opts.label||opts.username,
     scopes:opts.scopes||["image.generate"], // minimum by default
     expiresAt:opts.expiresAt||new Date(Date.now()+7*864e5).toISOString(),
     createdAt:new Date().toISOString(),revoked:false,
+    ipPolicy:normalizeIpPolicy(opts.ipPolicy,{mode:"pause",quietMinutes:60}),
+    ipBinding:null,paused:null,
     secretHash:hashSecret(secret),fingerprint:fingerprint(secret),
     usage:{jobs:0},allowance:opts.allowance||{jobs:50}};
   store.guests=store.guests||[];store.guests.push(rec);
@@ -29,6 +98,7 @@ function regenerate(store,username){
   if(!r)return null;
   const secret="anansi_"+crypto.randomBytes(24).toString("base64url");
   r.secretHash=hashSecret(secret);r.fingerprint=fingerprint(secret);r.revoked=false;
+  r.ipBinding=null;r.paused=null; // new credential, fresh binding
   return {record:publicRecord(r),secret};
 }
 function revoke(store,username){const r=(store.guests||[]).find(g=>g.username===username);
@@ -87,9 +157,26 @@ function syncGuestDefinitions(store,definitions){
       expiresAt:typeof d.expiresAt==="number"?new Date(d.expiresAt).toISOString():d.expiresAt,
       revoked:!!d.revoked,secretHash:d.secretHash.toLowerCase(),
       fingerprint:d.fingerprint||d.secretHash.slice(0,8),allowance};
-    if(existing)Object.assign(existing,def); // usage untouched: Transport wins
+    // Policy is a Dashboard definition; binding/pause state is
+    // Transport-authoritative and never overwritten by sync. A
+    // definition without ipPolicy (pre-Slice-B Dashboard / existing
+    // key) leaves policy untouched — existing keys stay Off.
+    const policy=normalizeIpPolicy(d.ipPolicy,null);
+    if(policy)def.ipPolicy=policy;
+    if(existing){
+      Object.assign(existing,def); // usage/binding untouched: Transport wins
+      if(policy&&policy.mode==="off")existing.paused=null;
+      // Operator re-enable: reset timestamp newer than last applied
+      // clears pause + binding; next request binds fresh.
+      const resetAt=Number(d.ipResetAt)||0;
+      if(resetAt>(existing.ipResetAppliedAt||0)){
+        existing.ipResetAppliedAt=resetAt;
+        existing.paused=null;existing.ipBinding=null;
+      }
+    }
     else store.guests.push(Object.assign({createdAt:d.createdAt||new Date().toISOString(),
-      usage:{jobs:0}},def));
+      usage:{jobs:0},ipBinding:null,paused:null,
+      ipResetAppliedAt:Number(d.ipResetAt)||0},def));
   }
   for(const g of store.guests)if(!seen.has(g.username))g.revoked=true;
   return{ok:true,syncedAt:new Date().toISOString()};
@@ -188,7 +275,7 @@ function createServer(store,ownerToken,storePath,opts){
       if(r&&r.status<300){try{noteJobState(id,JSON.parse(r.body.toString("utf8")).state);}catch(e){}}
     }
   }
-  async function handleGuestSubmit(req,res,route,guest,body,send){
+  async function handleGuestSubmit(req,res,route,guest,body,send,ipInfo){
     let job;try{job=JSON.parse(body.toString("utf8")||"{}");}
     catch(e){return send(400,{error:"invalid-json"});}
     const refusal=guestJobRefusal(job);
@@ -226,6 +313,9 @@ function createServer(store,ownerToken,storePath,opts){
         registryEntryId:FIXED_IMAGE_EXECUTABLE.registryEntryId,
         prompt:String(job.package.intent.prompt), // operator-visible by decision
         submittedAt,finishedAt:null,durationMs:null,outcome:"accepted",
+        sourceIp:(ipInfo&&ipInfo.ip)||null,
+        ipReboundFrom:(ipInfo&&ipInfo.event&&ipInfo.event.type==="ip-rebound")
+          ?ipInfo.event.from:null,
         termsHash:/^[0-9a-f]{64}$/i.test((job.terms||{}).hash||"")?job.terms.hash.toLowerCase():null,
         termsVersion:typeof (job.terms||{}).version==="string"?job.terms.version.slice(0,64):null,
         allowanceConsumed:1,
@@ -285,6 +375,12 @@ function createServer(store,ownerToken,storePath,opts){
       const a=authenticate(store,secret,route.scope,{skipAllowance:true});
       if(!a.ok)return send(401,{error:a.error});
       const guest=a.guest;prune();
+      const ip=sourceIp(req,opts.trustForwardedIp===true);
+      const rec=store.guests.find(g=>g.username===guest.username);
+      const bind=checkIpBinding(store,rec,ip);
+      if(bind.event||bind.audit)persist();
+      if(!bind.ok)return send(403,{error:bind.error,message:bind.message});
+      const ipInfo={ip,event:bind.event||null};
       if(tooLarge)return send(413,{error:"guest-request-too-large"});
       // Slice 1 guest surface: image lane only, fixed executable only.
       if(route.lane!=="image")return send(403,{error:"guest-lane-not-open",
@@ -305,7 +401,7 @@ function createServer(store,ownerToken,storePath,opts){
       }
       if(req.method==="POST"&&downPath==="/v1/jobs"){
         // FIFO: submissions serialize in arrival order.
-        submitChain=submitChain.then(()=>handleGuestSubmit(req,res,route,guest,body,send))
+        submitChain=submitChain.then(()=>handleGuestSubmit(req,res,route,guest,body,send,ipInfo))
           .catch(()=>{try{send(500,{error:"transport-error"});}catch(e){}});
         return;
       }
@@ -332,12 +428,20 @@ if(require.main===module){
   const storePath=process.env.ANANSI_TRANSPORT_STORE||"transport-guests.json";
   let store={guests:[]};try{store=JSON.parse(fs.readFileSync(storePath,"utf8"));}catch(e){}
   const port=Number(process.env.ANANSI_TRANSPORT_PORT||8767);
+  // Tunnel mode: set ANANSI_TRANSPORT_TRUST_FORWARDED_IP=1 ONLY when
+  // Transport is reachable solely through the tunnel (e.g. Cloudflare),
+  // so forwarded client IPs can be trusted for IP binding. On direct
+  // LAN exposure leave it unset — forwarded headers are forgeable there.
+  const trustForwardedIp=process.env.ANANSI_TRANSPORT_TRUST_FORWARDED_IP==="1";
   createServer(store,process.env.ANANSI_TRANSPORT_TOKEN,storePath,{
+    trustForwardedIp,
     ownerTokens:{image:process.env.ANANSI_TRANSPORT_IMAGE_TOKEN,
                  song:process.env.ANANSI_TRANSPORT_SONG_TOKEN}
   }).listen(port,process.env.ANANSI_TRANSPORT_HOST||"127.0.0.1",
-    ()=>console.log("Anansi Transport courier port "+port+" image->8765 song->8766"));
+    ()=>console.log("Anansi Transport courier port "+port+" image->8765 song->8766"+
+      (trustForwardedIp?" (tunnel mode: forwarded IPs trusted)":"")));
 }
 module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,
   fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,GUEST_CAPS,guestJobRefusal,
-  syncGuestDefinitions,syncPullPayload};
+  syncGuestDefinitions,syncPullPayload,normalizeIpPolicy,normalizeIp,sourceIp,
+  checkIpBinding};

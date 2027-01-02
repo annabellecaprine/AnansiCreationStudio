@@ -60,8 +60,15 @@
     var retained=o.promptRetention===false
       ?"The operator retains a receipt of each job: time, result status, and connection address."
       :"The operator retains a receipt of each job: time, prompt text, result status, and connection address.";
+    var ipClause="";
+    if(o.ipPolicy==="pause")
+      ipClause=" Access may pause automatically if your connection address"+
+        " changes rapidly; contact the operator to re-enable it.";
+    else if(o.ipPolicy==="revoke")
+      ipClause=" Access may be revoked automatically if your connection"+
+        " address changes rapidly.";
     var text="This guest pass lets "+(o.label||"the guest")+" "+laneLabel(o.lane)+
-      " on the operator's computer until "+until+", "+allowance+". "+retained+
+      " on the operator's computer until "+until+", "+allowance+". "+retained+ipClause+
       " Use is for private, lawful purposes within your applicable jurisdiction only."+
       " Access may be paused or revoked at any time, including for violation of these rules."+
       " This pass grants no other rights and implies no broader agreement."+

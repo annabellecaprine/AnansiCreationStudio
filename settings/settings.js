@@ -62,6 +62,13 @@ node transport/courier.js</pre></div>
       <fieldset><legend>Work Limit</legend>
         <label><input type="radio" name="gkWork" value="jobs" checked> <input id="gkJobs" type="number" value="10" min="1" style="width:70px"> Jobs</label>
         <label><input type="radio" name="gkWork" value="unlimited"> Unlimited</label></fieldset>
+      <fieldset><legend>IP binding</legend>
+        <p class="muted">If this key appears from a different connection address too soon after use, that can mean the key was shared or leaked. Guests behind one home network share an address — change is the signal, not identity. VPN/mobile address churn can trip this; Pause plus one-click re-enable is the gentle default.</p>
+        <label><input type="radio" name="gkIpPolicy" value="off"> Off — no binding</label>
+        <label><input type="radio" name="gkIpPolicy" value="pause" checked> Pause — operator re-enables</label>
+        <label><input type="radio" name="gkIpPolicy" value="revoke"> Revoke — key dies immediately</label>
+        <p><label>Quiet window before a new address is accepted silently
+        <input id="gkIpQuiet" type="number" value="60" min="0" style="width:70px"> minutes</label></p></fieldset>
       <div class="card"><strong>Permission preview</strong><p id="gkPreview"></p></div>
       <fieldset><legend>🎟 Guest pass (optional)</legend>
         <p class="muted">An encrypted pass file carrying the credentials and the terms, opened with a passphrase you share separately. The guest imports it and Gallery configures itself — no copy-paste secrets.</p>
@@ -81,12 +88,15 @@ node transport/courier.js</pre></div>
       <p><button id="gkSyncNow">🔄 Sync now</button> <span id="gkSyncStatus" class="muted">${syncCfg.lastSync?'Last synced '+esc(new Date(syncCfg.lastSync).toLocaleString()):'Not synced yet — set URL + master token, then Sync now. Changes auto-sync once configured.'}</span></p></div>
       <div>${guests.length?guests.map((g,i)=>`<div class="card"><strong>${esc(g.username)}</strong> · ${esc((g.scopes||[]).join(', '))}
         · expires ${new Date(g.expiresAt).toLocaleDateString()} · used ${g.usedJobs||0}/${g.allowance??'∞'}
-        ${g.revoked?'· <strong>Revoked</strong>':new Date(g.expiresAt)<new Date()?'· <strong>Expired</strong>':'· Active'}
-        <br><button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button></div>`).join(''):'<p class="muted">No guest keys yet.</p>'}</div></div>
+        ${g.revoked?'· <strong>Revoked</strong>'+(g.autoRevoked?' (auto — IP change)':''):g.paused?'· <strong>⏸ Paused — IP change</strong>':new Date(g.expiresAt)<new Date()?'· <strong>Expired</strong>':'· Active'}
+        <br><span class="muted">IP binding: ${esc(g.ipPolicy?.mode||'off')}${g.ipPolicy&&g.ipPolicy.mode!=='off'?' · quiet '+esc(g.ipPolicy.quietMinutes??60)+' min':''}${g.boundIp?' · bound '+esc(g.boundIp):''}${g.lastSeenAt?' · last seen '+esc(new Date(g.lastSeenAt).toLocaleString()):''}${g.paused?' · '+esc(g.paused.boundIp||'')+' → '+esc(g.paused.seenIp||''):''}</span>
+        <br>${g.paused&&!g.revoked?`<button data-gk-reenable="${i}">▶ Re-enable (reset binding)</button> `:''}<button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button></div>`).join(''):'<p class="muted">No guest keys yet.</p>'}</div></div>
     <div class="card"><h3>🧾 Guest Receipts</h3>
-      ${receipts.length?receipts.slice(-20).reverse().map(r=>`<div class="card"><strong>${esc(r.guest)}</strong> · ${esc(r.lane||'')} · ${esc(r.executable||'')}
+      ${receipts.length?receipts.slice(-20).reverse().map(r=>r.audit?`<div class="card"><strong>${r.audit==='ip-auto-revoke'?'⛔':'⏸'} ${esc(r.guest)}</strong> · ${esc(r.outcome||r.audit)}
+        <br><span class="muted">${esc(r.boundIp||'')} → ${esc(r.seenIp||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''} · no allowance consumed</span></div>`
+        :`<div class="card"><strong>${esc(r.guest)}</strong> · ${esc(r.lane||'')} · ${esc(r.executable||'')}
         <br>“${esc(String(r.prompt||'').slice(0,120))}”
-        <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')} · ${r.termsHash?'terms '+esc(String(r.termsHash).slice(0,8))+' ('+esc(r.termsVersion||'')+')':'terms: none'}</span></div>`).join(''):'<p class="muted">No receipts yet — sync with Transport to pull the ledger.</p>'}
+        <br><span class="muted">${esc(r.outcome||'')} · ${r.submittedAt?esc(new Date(r.submittedAt).toLocaleString()):''}${r.durationMs!=null?' · '+Math.round(r.durationMs/1000)+'s':''} · allowance remaining ${esc(r.allowanceRemaining??'∞')} · ${r.termsHash?'terms '+esc(String(r.termsHash).slice(0,8))+' ('+esc(r.termsVersion||'')+')':'terms: none'}${r.sourceIp?' · from '+esc(r.sourceIp):''}${r.ipReboundFrom?' · rebound from '+esc(r.ipReboundFrom):''}</span></div>`).join(''):'<p class="muted">No receipts yet — sync with Transport to pull the ledger.</p>'}
     </div>
     <div class="card"><h3>💾 Backup / Exports</h3>
       <p>Slim backup of Studio settings, per-tool exports live in each tool. API keys and guest secrets are never included.</p>
@@ -225,7 +235,8 @@ node transport/courier.js</pre></div>
         (eng!=='song.generate'?'✓ Image generation ':'○ Image generation ')+
         (eng!=='image.generate'?'· ✓ Music generation':'· ○ Music generation')+
         ' · Library sharing coming soon · Expires in '+exp+' hours · '+
-        (work==='unlimited'?'Unlimited jobs':'Up to '+$('gkJobs').value+' jobs');};
+        (work==='unlimited'?'Unlimited jobs':'Up to '+$('gkJobs').value+' jobs')+
+        ' · IP binding: '+mount.querySelector('[name=gkIpPolicy]:checked').value;};
     mount.addEventListener('input',preview);preview();
     // Loopback Transport URL in a pass only reaches this computer;
     // warn inline as the operator types/prefills (guest-pass.js may
@@ -249,11 +260,18 @@ node transport/courier.js</pre></div>
           headers:{Authorization:'Bearer '+cfg.token,'Content-Type':'application/json'},
           body:JSON.stringify({guests:guests.map(g=>({username:g.username,scopes:g.scopes,
             expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
+            ipPolicy:g.ipPolicy||undefined,ipResetAt:g.ipResetAt||undefined,
             secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))})});
         const data=await r.json().catch(()=>({}));
         if(!r.ok)throw new Error(data.message||data.error||('HTTP '+r.status));
         for(const tg of data.guests||[]){const g=guests.find(x=>x.username===tg.username);
-          if(g)g.usedJobs=tg.usage?.jobs??g.usedJobs;}
+          if(!g)continue;
+          g.usedJobs=tg.usage?.jobs??g.usedJobs;
+          // Transport-authoritative binding/pause state mirrors locally;
+          // an auto-revoke must stick so the next sync cannot resurrect it.
+          g.boundIp=tg.ipBinding?.ip||null;g.lastSeenAt=tg.ipBinding?.lastSeenAt||null;
+          g.paused=tg.paused||null;g.autoRevoked=tg.autoRevoked||null;
+          if(tg.revoked&&tg.autoRevoked)g.revoked=true;}
         save('anansi-guest-keys',guests);
         save('anansi-guest-receipts',data.receipts||[]);
         save('anansi-transport-sync',{...cfg,lastSync:data.syncedAt||new Date().toISOString()});
@@ -275,6 +293,8 @@ node transport/courier.js</pre></div>
       const secret=secretGen();
       const rec={username:name,scopes,expiresAt:Date.now()+hours*3600000,
         allowance:unlimited?null:Number($('gkJobs').value)||10,usedJobs:0,
+        ipPolicy:{mode:mount.querySelector('[name=gkIpPolicy]:checked').value,
+          quietMinutes:Math.max(0,Number($('gkIpQuiet').value)||0)},
         secretHash:await hash(secret),fingerprint:(await hash(secret)).slice(0,8),revoked:false};
       guests.push(rec);save('anansi-guest-keys',guests);
       return {rec,secret};};
@@ -296,7 +316,8 @@ node transport/courier.js</pre></div>
       save('anansi-guest-pass-url',url);
       const lane=made.rec.scopes.includes('image.generate')?'image':'song';
       const termsText=GP.renderTerms({label:made.rec.username,lane,
-        expiresAt:made.rec.expiresAt,allowance:made.rec.allowance,operatorNotes:notes});
+        expiresAt:made.rec.expiresAt,allowance:made.rec.allowance,operatorNotes:notes,
+        ipPolicy:made.rec.ipPolicy?.mode});
       const envelope=await GP.encryptPass({label:made.rec.username,transportUrl:url,lane,
         guestSecret:made.secret,expiresAt:new Date(made.rec.expiresAt).toISOString(),
         allowance:made.rec.allowance,terms:{text:termsText}},phrase);
@@ -310,7 +331,8 @@ node transport/courier.js</pre></div>
       syncGuests(false);};
     $('gkExport').onclick=()=>{const data={guests:guests.map(g=>({username:g.username,scopes:g.scopes,
       expiresAt:new Date(g.expiresAt).toISOString(),allowance:{jobs:g.allowance},
-      usage:{jobs:g.usedJobs||0},secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))};
+      usage:{jobs:g.usedJobs||0},ipPolicy:g.ipPolicy||undefined,
+      secretHash:g.secretHash,fingerprint:g.fingerprint,revoked:!!g.revoked}))};
       const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
       a.download='transport-guests.json';a.click();URL.revokeObjectURL(a.href);};
     mount.querySelectorAll('[data-gk-regen]').forEach(b=>b.onclick=async()=>{
@@ -323,6 +345,10 @@ node transport/courier.js</pre></div>
     mount.querySelectorAll('[data-gk-revoke]').forEach(b=>b.onclick=()=>{
       if(prompt('Type REVOKE')!=='REVOKE')return;
       guests[b.dataset.gkRevoke].revoked=true;save('anansi-guest-keys',guests);render();syncGuests(false);});
+    mount.querySelectorAll('[data-gk-reenable]').forEach(b=>b.onclick=()=>{
+      const g=guests[b.dataset.gkReenable];
+      g.ipResetAt=Date.now();g.paused=null;g.boundIp=null;g.lastSeenAt=null;
+      save('anansi-guest-keys',guests);render();syncGuests(false);});
     $('bkNow').onclick=()=>{const data={exportedAt:new Date().toISOString(),
       documentRoot:localStorage.getItem('anansi-document-root'),
       releaseSchedule:load('anansi-release-schedule',null),

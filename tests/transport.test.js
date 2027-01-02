@@ -201,3 +201,115 @@ console.log("transport guest-key tests ok");
     "auto-sync on create/regenerate/revoke");
   console.log("transport guest auto-sync tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
+
+/* Slice B IP binding: pause/revoke, re-enable, quiet rebind, tunnel vs LAN. */
+(async()=>{
+  const http=require("http");
+  const down=http.createServer((req,res)=>{const cs=[];
+    req.on("data",c=>cs.push(c));req.on("end",()=>{
+      res.writeHead(req.method==="POST"?202:200,{"content-type":"application/json"});
+      res.end(JSON.stringify({jobId:"j",state:"running",ok:true}));});});
+  await new Promise(r=>down.listen(0,"127.0.0.1",r));
+  const routes={"/image/":{port:down.address().port,scope:"image.generate",lane:"image",tag:"🖼"}};
+  const store={};
+  const bob=t.createGuest(store,{username:"bob",scopes:["image.generate"],
+    allowance:{jobs:10},ipPolicy:{mode:"pause",quietMinutes:60}});
+  const strict=t.createGuest(store,{username:"strict",scopes:["image.generate"],
+    allowance:{jobs:10},ipPolicy:{mode:"revoke",quietMinutes:60}});
+  // Existing pre-Slice-B key: no ipPolicy on the record at all.
+  const legacy=t.createGuest(store,{username:"legacy",scopes:["image.generate"],allowance:{jobs:10}});
+  delete store.guests.find(g=>g.username==="legacy").ipPolicy;
+  const srv=t.createServer(store,"master",null,{routes,trustForwardedIp:true});
+  await new Promise(r=>srv.listen(0,"127.0.0.1",r));
+  const port=srv.address().port;
+  const job=(secret,id,ip)=>fetch("http://127.0.0.1:"+port+"/image/v1/jobs",
+    {method:"POST",headers:{Authorization:"Bearer "+secret,
+      "Content-Type":"application/json","cf-connecting-ip":ip},
+     body:JSON.stringify({jobId:id,capability:"image.generate",
+       selection:{registryEntryId:t.FIXED_IMAGE_EXECUTABLE.registryEntryId},
+       package:{intent:{prompt:"a wombat"},render:{takeCount:1}}})});
+  const finish=id=>{if(store.guestJobs[id])store.guestJobs[id].state="succeeded";};
+  const rec=u=>store.guests.find(g=>g.username===u);
+  // Bind on first job; receipt carries source IP.
+  let r=await job(bob.secret,"b1","192.168.1.50");
+  assert.equal(r.status,202);finish("b1");
+  assert.equal(rec("bob").ipBinding.ip,"192.168.1.50","first request binds");
+  assert.equal(store.receipts.find(x=>x.jobId==="b1").sourceIp,"192.168.1.50");
+  // Same IP fine.
+  r=await job(bob.secret,"b2","192.168.1.50");assert.equal(r.status,202);finish("b2");
+  // Different IP inside quiet window: paused, plain refusal, no leak, no allowance.
+  const usedBefore=rec("bob").usage.jobs;
+  r=await job(bob.secret,"b3","73.114.9.9");
+  assert.equal(r.status,403);
+  const pausedBody=await r.json();
+  assert.equal(pausedBody.error,"guest-paused");
+  assert.ok(!JSON.stringify(pausedBody).includes("73.114"),"refusal leaks no addresses");
+  assert.equal(rec("bob").usage.jobs,usedBefore,"trigger consumes no allowance");
+  assert.ok(rec("bob").paused,"key paused");
+  const audit=store.receipts.find(x=>x.audit==="ip-pause"&&x.guest==="bob");
+  assert.ok(audit&&audit.boundIp==="192.168.1.50"&&audit.seenIp==="73.114.9.9",
+    "audit line with both IPs");
+  // Even the bound IP is refused while paused.
+  r=await job(bob.secret,"b4","192.168.1.50");assert.equal(r.status,403);
+  // Operator re-enable via sync reset timestamp clears pause + binding.
+  const syncRes=t.syncGuestDefinitions(store,[{username:"bob",scopes:["image.generate"],
+    expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:10},
+    ipPolicy:{mode:"pause",quietMinutes:60},ipResetAt:Date.now(),
+    secretHash:t.hashSecret(bob.secret),fingerprint:bob.record.fingerprint,revoked:false},
+    {username:"strict",scopes:["image.generate"],
+     expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:10},
+     ipPolicy:{mode:"revoke",quietMinutes:60},
+     secretHash:t.hashSecret(strict.secret),fingerprint:strict.record.fingerprint,revoked:false},
+    {username:"legacy",scopes:["image.generate"],
+     expiresAt:new Date(Date.now()+864e5).toISOString(),allowance:{jobs:10},
+     secretHash:t.hashSecret(legacy.secret),fingerprint:legacy.record.fingerprint,revoked:false}]);
+  assert.equal(syncRes.ok,true);
+  assert.equal(rec("bob").paused,null,"re-enable clears pause");
+  assert.equal(rec("bob").ipBinding,null,"re-enable resets binding");
+  assert.ok(!rec("legacy").ipPolicy,"existing key without policy stays Off");
+  r=await job(bob.secret,"b5","73.114.9.9");
+  assert.equal(r.status,202,"re-enabled guest generates from new IP");finish("b5");
+  assert.equal(rec("bob").ipBinding.ip,"73.114.9.9","rebinds after re-enable");
+  // Quiet-window rebind: stale last-seen, new IP accepted + receipt note.
+  rec("bob").ipBinding.lastSeenAt=new Date(Date.now()-61*60000).toISOString();
+  r=await job(bob.secret,"b6","198.51.100.7");
+  assert.equal(r.status,202,"quiet-window change rebinds silently");finish("b6");
+  assert.equal(store.receipts.find(x=>x.jobId==="b6").ipReboundFrom,"73.114.9.9");
+  assert.equal(rec("bob").paused,null);
+  // Revoke policy: bind then rapid change auto-revokes with audit.
+  r=await job(strict.secret,"s1","10.0.0.5");assert.equal(r.status,202);finish("s1");
+  r=await job(strict.secret,"s2","10.0.0.99");
+  assert.equal(r.status,403);
+  assert.equal((await r.json()).error,"guest-revoked");
+  assert.equal(rec("strict").revoked,true);
+  assert.ok(rec("strict").autoRevoked,"auto-revoke recorded");
+  assert.ok(store.receipts.some(x=>x.audit==="ip-auto-revoke"&&x.guest==="strict"));
+  assert.equal(t.authenticate(store,strict.secret,"image.generate").error,"revoked");
+  // Legacy existing key: IP changes never pause.
+  r=await job(legacy.secret,"l1","10.1.1.1");assert.equal(r.status,202);finish("l1");
+  r=await job(legacy.secret,"l2","10.2.2.2");assert.equal(r.status,202,"existing key Off");
+  assert.equal(rec("legacy").paused,null);
+  srv.close();
+  // Direct LAN: forwarded headers ignored, socket IP binds.
+  const store2={};
+  const lan=t.createGuest(store2,{username:"lan",scopes:["image.generate"],
+    allowance:{jobs:10},ipPolicy:{mode:"pause",quietMinutes:60}});
+  const srv2=t.createServer(store2,"master",null,{routes}); // no trustForwardedIp
+  await new Promise(r=>srv2.listen(0,"127.0.0.1",r));
+  const port2=srv2.address().port;
+  const lanJob=(id,ip)=>fetch("http://127.0.0.1:"+port2+"/image/v1/jobs",
+    {method:"POST",headers:{Authorization:"Bearer "+lan.secret,
+      "Content-Type":"application/json","cf-connecting-ip":ip,
+      "x-forwarded-for":ip},
+     body:JSON.stringify({jobId:id,capability:"image.generate",
+       selection:{registryEntryId:t.FIXED_IMAGE_EXECUTABLE.registryEntryId},
+       package:{intent:{prompt:"a wombat"},render:{takeCount:1}}})});
+  r=await lanJob("lan1","1.2.3.4");assert.equal(r.status,202);
+  store2.guestJobs["lan1"].state="succeeded";
+  assert.equal(store2.guests[0].ipBinding.ip,"127.0.0.1","LAN binds socket IP, header ignored");
+  r=await lanJob("lan2","5.6.7.8");
+  assert.equal(r.status,202,"forged forwarded header cannot pause a LAN guest");
+  assert.equal(store2.guests[0].paused,null);
+  srv2.close();down.close();
+  console.log("transport IP binding slice B tests ok");
+})().catch(e=>{console.error(e);process.exit(1);});
