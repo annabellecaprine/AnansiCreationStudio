@@ -82,23 +82,26 @@ node transport/server.js</pre></div>
     wire(pool,guests,sched);
     mountEngineProfiles();
   }
-  // Engine Profiles slice 1: registry cards + upload/map/save. Test generation
-  // is honest-unavailable until slice 2 wires the courier — never a fake pass,
-  // so a saved profile stays "assumed working" on this machine until then.
-  let epDraft=null;
+  // Engine Profiles: registry cards + upload/map/save + courier test
+  // generation (slice 2). A profile is confirmed on this machine only when
+  // the courier returns a real test image; every failure path leaves it
+  // assumed working with a plain note — never a fake pass.
+  let epDraft=null; const epThumbs={};
   function mountEngineProfiles(){
     const rootEl=document.getElementById('epRoot'); if(!rootEl)return;
     const draw=()=>{
       const EP=window.AnansiEngineProfiles;
       if(!EP){rootEl.innerHTML='<p class="muted">Engine Profiles module unavailable.</p>';return;}
-      const profiles=load(EP.REGISTRY_KEY,[]), machine=EP.machineId(localStorage);
+      const profiles=load(EP.REGISTRY_KEY,[]), machine=EP.machineId(localStorage), courier=EP.courierConfig(localStorage);
       const cards=profiles.map((p,i)=>`<div class="card"><strong>${EP.capabilityEmoji(p.capability)} ${esc(p.name)}</strong>
-        <br>${esc(p.capability)} · v${esc(p.version)}<br>${EP.statusLabel(EP.profileStatus(p,machine))}
+        <br>${esc(p.capability)} · v${esc(p.version)}<br>${EP.statusLabel(EP.profileStatus(p,machine))}${p.confirmedOn&&p.confirmedOn[machine]?' · '+esc(new Date(p.confirmedOn[machine]).toLocaleString()):''}
         <br><span class="muted">${(p.manifest||[]).map(m=>esc(m.file)+' → '+esc(m.path)).join('<br>')||'No file requirements derived'}</span>
         ${p.visualMapName?'<br><span class="muted">🗺 Visual map: '+esc(p.visualMapName)+'</span>':''}
+        ${p.lastTest?'<br><span class="muted">'+(p.lastTest.state==='succeeded'?'✓':'⚠')+' Last test '+esc(new Date(p.lastTest.at).toLocaleString())+': '+esc(p.lastTest.note||p.lastTest.state)+'</span>':''}
+        ${(epThumbs[p.id]||(p.lastTest&&p.lastTest.thumbnail))?'<br><img alt="Test generation result" style="max-width:160px;border-radius:8px" src="'+esc(epThumbs[p.id]||p.lastTest.thumbnail)+'">':''}
         <br><button data-ep-test="${i}">▶ Test generation</button> <button data-ep-del="${i}">Delete</button>
         <span class="muted" data-ep-test-note="${i}"></span></div>`).join('');
-      rootEl.innerHTML=`<p class="muted">A recipe that actually drives generation: ComfyUI workflow + mapped slots + requirements. Handcuffs on Comfy, not on any one model.</p>
+      rootEl.innerHTML=`<p class="muted">A recipe that actually drives generation: ComfyUI workflow + mapped slots + requirements. Handcuffs on Comfy, not on any one model. Test generation runs through the Gallery courier at ${esc(courier.courierUrl)} (URL + pairing token from Gallery bridge settings).</p>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">${cards}
       <div class="card"><strong>+ Add profile</strong>
         <p><label>Name <input id="epName" placeholder="Frank Flux" autocomplete="off"></label></p>
@@ -107,9 +110,22 @@ node transport/server.js</pre></div>
         <p><label>Visual map image (optional) <input type="file" id="epVisual" accept="image/*"></label></p>
         <p id="epDraft" class="muted">Upload a workflow to map its slots.</p>
         <button id="epSave" disabled>Save profile</button></div></div>`;
-      rootEl.querySelectorAll('[data-ep-test]').forEach(b=>b.onclick=()=>{
-        rootEl.querySelector('[data-ep-test-note="'+b.dataset.epTest+'"]').textContent=
-          ' ○ Test unavailable — courier wiring lands in slice 2. Profile stays assumed working.';});
+      rootEl.querySelectorAll('[data-ep-test]').forEach(b=>b.onclick=async()=>{
+        const i=Number(b.dataset.epTest), note=rootEl.querySelector('[data-ep-test-note="'+i+'"]');
+        b.disabled=true; note.textContent=' ● Sending test graph to courier…';
+        const outcome=await EP.runProfileTest(profiles[i],{config:courier,
+          onState:s=>{note.textContent=' ● Test '+s+' — waiting on courier…';}});
+        if(outcome.ok&&outcome.result.imageDataUrl)epThumbs[profiles[i].id]=outcome.result.imageDataUrl;
+        else if(outcome.ok&&outcome.result.contentUrl){
+          // Content route needs the pairing token, so fetch as blob for display.
+          try{const r=await fetch(outcome.result.contentUrl,{headers:courier.token?{Authorization:'Bearer '+courier.token}:{}});
+            if(r.ok)epThumbs[profiles[i].id]=URL.createObjectURL(await r.blob());}catch(e){/* note still records success */}
+        }
+        profiles[i]=EP.markTestResult(profiles[i],machine,outcome);
+        save(EP.REGISTRY_KEY,profiles); draw();
+        const fresh=rootEl.querySelector('[data-ep-test-note="'+i+'"]');
+        if(fresh)fresh.textContent=outcome.ok?' ✓ Confirmed working on this machine.':' ⚠ '+(outcome.error?outcome.error.message:'Test failed.');
+      });
       rootEl.querySelectorAll('[data-ep-del]').forEach(b=>b.onclick=()=>{
         if(!confirm('Delete profile '+profiles[b.dataset.epDel].name+'?'))return;
         profiles.splice(b.dataset.epDel,1);save(EP.REGISTRY_KEY,profiles);draw();});

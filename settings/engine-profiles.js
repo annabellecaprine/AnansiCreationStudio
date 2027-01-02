@@ -1,6 +1,22 @@
-// Engine Profiles slice 1: ComfyUI workflow -> executable recipe profile.
-// Pure logic (parse / slot-map / manifest / status) is environment-free and
-// unit-tested in Node; the Settings card UI mounts in the browser only.
+// Engine Profiles slices 1-2: ComfyUI workflow -> executable recipe profile,
+// plus courier test generation. Pure logic (parse / slot-map / manifest /
+// status / test client) is environment-free and unit-tested in Node with a
+// fake fetch; the Settings card UI mounts in the browser only.
+//
+// Courier contract expected for slice 2 (Gallery courier :8765, owner pairing
+// token auth, same as /v1/jobs). No shipped courier implements this yet —
+// /v1/jobs validates the fixed gallery-krea-v1 workflow and cannot accept an
+// arbitrary profile graph, so the client treats 404 as "courier update
+// needed" and the profile stays assumed working. Never a fake pass.
+//   POST /v1/profile-tests {contractVersion, profileId, profileName,
+//     capability, graph, outputNodeId, manifest, test:{prompt,seed}}
+//     -> 202 {id, state:'queued'|'running'}
+//   GET  /v1/profile-tests/:id
+//     -> 200 {id, state:'queued'|'running'|'succeeded'|'failed'|'cancelled'
+//        |'timed-out', error:{code,message}|null,
+//        result:{contentUrl,imageDataUrl,fileName,mimeType,durationMs,
+//        comfyPromptId}|null}
+// Success requires result evidence (image/file), not just a state word.
 (function (root, factory) {
   const api = factory();
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
@@ -107,5 +123,121 @@
     return graph;
   }
 
-  return { REGISTRY_KEY, CAPABILITY_EMOJI, capabilityEmoji, LAYOUT_MAP, parseWorkflow, detectSlots, deriveManifest, machineId, profileStatus, statusLabel, makeProfile, applySlots };
+  // --- Slice 2: courier test generation -----------------------------------
+  const TEST_PROMPT = 'a red apple on a wooden table, studio light, simple test image';
+  const GALLERY_BRIDGE_KEY = 'anansigallery.generationBridge.v1';
+  // Reuse Gallery's bridge config (shared origin): courier URL + pairing
+  // token are configured once, in Gallery, and read here. Token is used for
+  // the Authorization header only and never rendered.
+  function courierConfig(storage) {
+    let raw = null;
+    try { raw = JSON.parse(storage.getItem(GALLERY_BRIDGE_KEY) || 'null'); } catch (e) { raw = null; }
+    const c = raw && typeof raw === 'object' ? raw : {};
+    const url = typeof c.courierUrl === 'string' && c.courierUrl.trim()
+      ? c.courierUrl.trim().replace(/\/+$/, '') : 'http://127.0.0.1:8765';
+    return { courierUrl: url, token: typeof c.token === 'string' ? c.token : '' };
+  }
+  // Test graph: mapped prompt/seed filled, size capped small when both size
+  // slots exist, everything else frozen at exported values.
+  function buildTestRequest(profile, opts) {
+    const o = opts || {}, seed = typeof o.seed === 'number' ? o.seed : 123456789;
+    const values = { prompt: o.prompt || TEST_PROMPT, seed };
+    const slotKeys = new Set((profile.slots || []).map(s => s.key));
+    if (slotKeys.has('width') && slotKeys.has('height')) {
+      const cur = {};
+      for (const s of profile.slots) if (s.key === 'width' || s.key === 'height')
+        cur[s.key] = profile.graph[s.nodeId] && profile.graph[s.nodeId].inputs[s.input];
+      const w = Number(cur.width) || 512, h = Number(cur.height) || 512, scale = Math.min(1, 512 / Math.max(w, h));
+      values.width = Math.max(64, Math.round(w * scale / 8) * 8);
+      values.height = Math.max(64, Math.round(h * scale / 8) * 8);
+    }
+    const output = (profile.slots || []).find(s => s.key === 'output');
+    return {
+      contractVersion: '0.1', profileId: profile.id, profileName: profile.name,
+      capability: profile.capability, graph: applySlots(profile, values),
+      outputNodeId: output ? output.nodeId : null, manifest: profile.manifest || [],
+      test: { prompt: values.prompt, seed }
+    };
+  }
+  const testError = (code, message) => ({ ok: false, state: 'failed', error: { code, message } });
+  // Run one test generation through the courier and poll for the result.
+  // Resolves {ok:true,result} only with result evidence; every other path
+  // (old courier 404, auth, failure state, timeout, no evidence) is a plain
+  // failure and the profile stays assumed working.
+  async function runProfileTest(profile, opts) {
+    const o = opts || {}, cfg = o.config || { courierUrl: 'http://127.0.0.1:8765', token: '' };
+    const fetchImpl = o.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+    if (!fetchImpl) return testError('no-fetch', 'Fetch is unavailable in this browser.');
+    const sleep = o.sleep || (ms => new Promise(r => setTimeout(r, ms)));
+    const now = o.now || (() => Date.now());
+    const timeoutMs = o.timeoutMs || 180000, pollMs = o.pollMs || 2000;
+    const headers = { 'Content-Type': 'application/json', 'X-Anansi-Contract': '0.1' };
+    if (cfg.token) headers.Authorization = 'Bearer ' + cfg.token;
+    const call = async (path, init) => {
+      let res;
+      try { res = await fetchImpl(cfg.courierUrl + path, init); }
+      catch (e) { throw Object.assign(new Error('Courier unreachable at ' + cfg.courierUrl + ' — is it running? (' + e.message + ')'), { code: 'courier-offline' }); }
+      const text = await res.text();
+      let body = null; try { body = text ? JSON.parse(text) : null; } catch (e) { /* plain */ }
+      return { status: res.status, body };
+    };
+    let submitted;
+    try {
+      submitted = await call('/v1/profile-tests', { method: 'POST', headers, body: JSON.stringify(buildTestRequest(profile, o)) });
+    } catch (e) { return testError(e.code || 'courier-offline', e.message); }
+    if (submitted.status === 404)
+      return testError('courier-update-needed', 'Courier at ' + cfg.courierUrl + ' does not support profile tests yet — it needs the Gallery courier update. Profile stays assumed working.');
+    if (submitted.status === 401)
+      return testError('unauthorized', 'Courier rejected the pairing token — check the Gallery bridge token. Profile stays assumed working.');
+    if (submitted.status >= 400 || !submitted.body || !submitted.body.id)
+      return testError((submitted.body && submitted.body.error && submitted.body.error.code) || 'submit-failed',
+        (submitted.body && submitted.body.error && submitted.body.error.message) || ('Courier returned HTTP ' + submitted.status + ' on submit.'));
+    const id = submitted.body.id, deadline = now() + timeoutMs;
+    let state = submitted.body.state || 'queued';
+    while (true) {
+      if (state === 'succeeded' || state === 'failed' || state === 'cancelled' || state === 'timed-out') break;
+      if (now() >= deadline)
+        return { ok: false, state: 'timed-out', error: { code: 'timed-out', message: 'Test timed out after ' + Math.round(timeoutMs / 1000) + 's waiting on the courier. Profile stays assumed working.' } };
+      await sleep(pollMs);
+      let polled;
+      try { polled = await call('/v1/profile-tests/' + encodeURIComponent(id), { headers }); }
+      catch (e) { return testError(e.code || 'courier-offline', e.message); }
+      if (polled.status >= 400 || !polled.body)
+        return testError('poll-failed', 'Courier returned HTTP ' + polled.status + ' while polling the test.');
+      state = polled.body.state || state;
+      submitted.body = polled.body;
+      if (o.onState) o.onState(state);
+    }
+    const body = submitted.body;
+    if (state !== 'succeeded')
+      return { ok: false, state, error: { code: (body.error && body.error.code) || state, message: (body.error && body.error.message) || ('Test generation ' + state + '.') } };
+    const result = body.result || {};
+    const evidence = result.imageDataUrl || result.contentUrl || result.fileName;
+    if (!evidence) return testError('no-evidence', 'Courier reported success but returned no image/file — not counting that as confirmed.');
+    if (result.contentUrl && !/^https?:\/\//.test(result.contentUrl))
+      result.contentUrl = cfg.courierUrl + (result.contentUrl.startsWith('/') ? '' : '/') + result.contentUrl;
+    return { ok: true, state, result };
+  }
+  // Record a test outcome on a copy of the profile. Only a real ok result
+  // confirms this machine; failures leave confirmedOn untouched.
+  function markTestResult(profile, machine, outcome, atIso) {
+    const next = JSON.parse(JSON.stringify(profile));
+    next.confirmedOn = next.confirmedOn || {};
+    const at = atIso || new Date().toISOString();
+    if (outcome && outcome.ok) {
+      next.confirmedOn[machine] = at;
+      const r = outcome.result || {};
+      next.lastTest = { at, state: 'succeeded', machine, fileName: r.fileName || null,
+        durationMs: typeof r.durationMs === 'number' ? r.durationMs : null,
+        note: 'Test image returned by courier' + (r.fileName ? ': ' + r.fileName : '') + '.' };
+      // Persist a thumbnail only when it is small enough for localStorage.
+      if (typeof r.imageDataUrl === 'string' && r.imageDataUrl.length < 150000) next.lastTest.thumbnail = r.imageDataUrl;
+    } else {
+      next.lastTest = { at, state: (outcome && outcome.state) || 'failed', machine,
+        note: (outcome && outcome.error && outcome.error.message) || 'Test failed.' };
+    }
+    return next;
+  }
+
+  return { REGISTRY_KEY, CAPABILITY_EMOJI, capabilityEmoji, LAYOUT_MAP, parseWorkflow, detectSlots, deriveManifest, machineId, profileStatus, statusLabel, makeProfile, applySlots, TEST_PROMPT, GALLERY_BRIDGE_KEY, courierConfig, buildTestRequest, runProfileTest, markTestResult };
 });
