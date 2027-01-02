@@ -101,7 +101,7 @@ node transport/server.js</pre></div>
         ${(epThumbs[p.id]||(p.lastTest&&p.lastTest.thumbnail))?'<br><img alt="Test generation result" style="max-width:160px;border-radius:8px" src="'+esc(epThumbs[p.id]||p.lastTest.thumbnail)+'">':''}
         <br><button data-ep-test="${i}">▶ Test generation</button> <button data-ep-del="${i}">Delete</button>
         <span class="muted" data-ep-test-note="${i}"></span></div>`).join('');
-      rootEl.innerHTML=`<p class="muted">A recipe that actually drives generation: ComfyUI workflow + mapped slots + requirements. Handcuffs on Comfy, not on any one model. Test generation runs through the Gallery courier at ${esc(courier.courierUrl)} (URL + pairing token from Gallery bridge settings).</p>
+      rootEl.innerHTML=`<p class="muted">A recipe that actually drives generation: ComfyUI workflow + mapped slots + requirements. Handcuffs on Comfy, not on any one model. Test generation runs through the Gallery courier at ${esc(courier.courierUrl)} (URL + pairing token from Gallery bridge settings). Same shared registry as Gallery Art Department → 🧪 Engine Profiles — set up in either place, no back-and-forth. Canonical setup guide for your Comfy/GPU computer: <a href="https://github.com/annabellecaprine/AnansiGallery/blob/main/docs/ENGINE-PROFILES-SETUP.md" target="_blank" rel="noopener">ENGINE-PROFILES-SETUP.md</a>.</p>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px">${cards}
       <div class="card"><strong>+ Add profile</strong>
         <p><label>Name <input id="epName" placeholder="Frank Flux" autocomplete="off"></label></p>
