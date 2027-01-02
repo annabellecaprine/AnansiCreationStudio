@@ -135,6 +135,7 @@ function checkIpBinding(store,rec,ip,nowMs){
    GUEST_CAPS safety ceilings apply — until the operator edits them.
    Refusals never consume allowance and land as audit lines. */
 const SIZE_PRESETS={portrait:1.1,standard:1.2,large:2,unlimited:null};
+const DURATION_PRESETS={"120":120,"240":240,"360":360,unlimited:null};
 function normalizeBounds(v){
   if(!v||typeof v!=="object")return null;
   const num=(x,d,max)=>{const n=Number(x);
@@ -147,6 +148,9 @@ function normalizeBounds(v){
     sizePreset:preset,
     maxMegapixels:preset==="unlimited"?null:SIZE_PRESETS[preset],
     promptChars:num(v.promptChars,4000,100000),
+    songChars:num(v.songChars,6000,100000),
+    durationPreset:Object.prototype.hasOwnProperty.call(DURATION_PRESETS,v.durationPreset)?v.durationPreset:"240",
+    maxDurationSeconds:DURATION_PRESETS[Object.prototype.hasOwnProperty.call(DURATION_PRESETS,v.durationPreset)?v.durationPreset:"240"],
     queueDepth:Math.max(1,num(v.queueDepth,3,100)),
     quietHours:{enabled:qh.enabled===true,
       start:hhmm(qh.start)||"23:00",end:hhmm(qh.end)||"07:00"}};
@@ -177,7 +181,20 @@ function checkBounds(bounds,job,ctx){
   if(q.quiet)return {bound:"quiet-hours",error:"guest-quiet-hours",
     message:"Outside guest hours — generation resumes at "+q.resumeLabel+".",
     resumeAt:q.resumeAt};
-  const pkg=job.package||{},prompt=String((pkg.intent||{}).prompt||"");
+  const pkg=job.package||{};
+  if(job.capability==="song.generate"){
+    const chars=String(pkg.lyrics||"").length+String(pkg.styleInput||"").length;
+    if(b.songChars>0&&chars>b.songChars)
+      return {bound:"lyrics-length",error:"guest-lyrics-too-long",
+        message:"Those lyrics and style are above this pass's ceiling ("+
+          b.songChars.toLocaleString()+" characters)."};
+    const dur=songDurationSeconds(pkg);
+    if(b.maxDurationSeconds!=null&&dur!=null&&dur>b.maxDurationSeconds)
+      return {bound:"song-duration",error:"guest-song-too-long",
+        message:"That song duration is above this pass's ceiling ("+
+          b.maxDurationSeconds+" seconds)."};
+  }else{
+  const prompt=String((pkg.intent||{}).prompt||"");
   if(b.promptChars>0&&prompt.length>b.promptChars)
     return {bound:"prompt-length",error:"guest-prompt-too-long",
       message:"That prompt is above this pass's ceiling ("+
@@ -192,6 +209,7 @@ function checkBounds(bounds,job,ctx){
     return {bound:"image-size",error:"guest-image-too-large",
       message:"That image size is above this pass's ceiling ("+
         b.sizePreset+" ~"+b.maxMegapixels+" MP)."};
+  }
   if(ctx&&ctx.activeJobs!=null&&ctx.activeJobs>=b.queueDepth)
     return {bound:"queue-depth",error:"guest-queue-full",
       message:"This pass already has "+b.queueDepth+
@@ -255,8 +273,21 @@ const ROUTES={"/image/":{port:8765,scope:"image.generate",lane:"image",tag:"🖼
    a client-supplied graph is never an approval. */
 const FIXED_IMAGE_EXECUTABLE={registryEntryId:"krea2-turbo-local-comfyui-gallery-krea-v1",
   name:"🎨 Krea 2 Turbo — Local ComfyUI (default lane)"};
+/* F1 (Bradley Jan 2 2027): song lane opens, fixed ACE executable only.
+   Bounds are guest-key ceilings; owner/master path never bounded. */
+const FIXED_SONG_EXECUTABLE={registryEntryId:"ace-step-1.5-comfyui",
+  name:"🎵 ACE-Step 1.5 XL Turbo — Local ComfyUI (default lane)"};
+function songDurationSeconds(pkg){
+  pkg=pkg||{};
+  const raw=pkg.durationSeconds!=null?pkg.durationSeconds:
+    (pkg.parameters&&pkg.parameters.durationSeconds&&
+     typeof pkg.parameters.durationSeconds==="object"
+     ?pkg.parameters.durationSeconds.value:null);
+  const n=Number(raw);
+  return Number.isFinite(n)&&n>0?n:null;
+}
 const GUEST_CAPS={maxBodyBytes:256*1024,maxPromptChars:4000,maxDimension:1536,
-  maxMegapixels:2,submissionsPerMinute:6,concurrency:1,retentionMs:24*3600*1000};
+  maxMegapixels:2,maxSongChars:6000,maxDurationSeconds:600,submissionsPerMinute:6,concurrency:1,retentionMs:24*3600*1000};
 const TERMINAL=new Set(["succeeded","failed","cancelled"]);
 /* Manual pause is a Dashboard definition; absent field = untouched
    (pre-Slice-D Dashboard / existing keys unaffected). Transitions
@@ -412,14 +443,31 @@ function containsGraphKey(v,depth){
 }
 /* Returns null when the envelope is an approved fixed-lane guest job,
    else a plain refusal reason. */
-function guestJobRefusal(job){
+function guestJobRefusal(job,lane){
   if(!job||typeof job!=="object"||Array.isArray(job))return"job envelope is not an object";
   if(containsGraphKey(job,0))return"guests may not supply an Engine Profile or graph";
-  if(job.capability!=="image.generate")return"guests may submit image.generate jobs only";
   if(!job.jobId||typeof job.jobId!=="string")return"jobId is required";
+  const pkg=job.package||{};
+  if(lane==="song"||(!lane&&job.capability==="song.generate")){
+    if(job.capability!=="song.generate")return"guests may submit song.generate jobs only on the song lane";
+    if(!job.selection||job.selection.registryEntryId!==FIXED_SONG_EXECUTABLE.registryEntryId)
+      return"guests may run the fixed ACE lane only";
+    if(pkg.toolSelection&&pkg.toolSelection.entryId&&
+       pkg.toolSelection.entryId!==FIXED_SONG_EXECUTABLE.registryEntryId)
+      return"guests may run the fixed ACE lane only";
+    const lyrics=String(pkg.lyrics||""),style=String(pkg.styleInput||"");
+    if(!lyrics.trim()&&!style.trim())return"package lyrics or styleInput is required";
+    if(lyrics.length+style.length>GUEST_CAPS.maxSongChars)
+      return"lyrics and style exceed guest cap";
+    const dur=songDurationSeconds(pkg);
+    if(dur!=null&&dur>GUEST_CAPS.maxDurationSeconds)
+      return"duration exceeds guest cap "+GUEST_CAPS.maxDurationSeconds+" seconds";
+    return null;
+  }
+  if(job.capability!=="image.generate")return"guests may submit image.generate jobs only";
   if(!job.selection||job.selection.registryEntryId!==FIXED_IMAGE_EXECUTABLE.registryEntryId)
     return"guests may run the fixed Krea lane only";
-  const pkg=job.package||{},prompt=String((pkg.intent||{}).prompt||"");
+  const prompt=String((pkg.intent||{}).prompt||"");
   if(!prompt.trim())return"package.intent.prompt is required";
   if(prompt.length>GUEST_CAPS.maxPromptChars)return"prompt exceeds guest cap";
   const render=pkg.render||{};
@@ -478,21 +526,22 @@ function createServer(store,ownerToken,storePath,opts){
   async function refreshActive(guest,route){
     for(const[id,j]of Object.entries(store.guestJobs)){
       if(j.username!==guest.username||TERMINAL.has(j.state))continue;
-      const r=await downstream(route,"GET","/v1/jobs/"+encodeURIComponent(id),null,guest);
+      const jobRoute=Object.values(routes).find(x=>x.lane===j.lane)||route;
+      const r=await downstream(jobRoute,"GET","/v1/jobs/"+encodeURIComponent(id),null,guest);
       if(r&&r.status<300){try{noteJobState(id,JSON.parse(r.body.toString("utf8")).state);}catch(e){}}
     }
   }
   async function handleGuestSubmit(req,res,route,guest,body,send,ipInfo){
     let job;try{job=JSON.parse(body.toString("utf8")||"{}");}
     catch(e){return send(400,{error:"invalid-json"});}
-    const refusal=guestJobRefusal(job);
+    const refusal=guestJobRefusal(job,route.lane);
     if(refusal)return send(403,{error:"guest-job-refused",message:refusal});
     const rec=store.guests.find(g=>g.username===guest.username);
     // Idempotent resubmission of own accepted job: no double count.
     const existing=store.guestJobs[job.jobId];
     if(existing&&existing.username===guest.username){
       const r=await downstream(route,"GET","/v1/jobs/"+encodeURIComponent(job.jobId),null,guest);
-      if(!r)return send(502,{error:"engine-courier-offline",route:"/image/"});
+      if(!r)return send(502,{error:"engine-courier-offline",route:"/"+route.lane+"/"});
       return relay(res,r);
     }
     if(existing)return send(404,{error:"job-not-found"}); // someone else's id: indistinguishable
@@ -528,20 +577,27 @@ function createServer(store,ownerToken,storePath,opts){
       message:"One active guest job at a time; poll or cancel the current job."});
     times.push(now);submitTimes.set(guest.username,times);
     const r=await downstream(route,"POST","/v1/jobs",body,guest);
-    if(!r)return send(502,{error:"engine-courier-offline",route:"/image/"});
+    if(!r)return send(502,{error:"engine-courier-offline",route:"/"+route.lane+"/"});
     if(r.status>=200&&r.status<300){
       rec.usage.jobs++; // accepted jobs only
       if(bounds){rec.jobTimes=(rec.jobTimes||[]).filter(t=>now-t<3600000);
         rec.jobTimes.push(now);}
       const submittedAt=new Date().toISOString();
+      const exec=route.lane==="song"?FIXED_SONG_EXECUTABLE:FIXED_IMAGE_EXECUTABLE;
       store.guestJobs[job.jobId]={username:guest.username,fingerprint:guest.fingerprint,
-        lane:route.lane,executable:FIXED_IMAGE_EXECUTABLE.registryEntryId,
+        lane:route.lane,executable:exec.registryEntryId,
         state:"queued",submittedAt,finishedAt:null};
       store.receipts.push({jobId:job.jobId,guest:guest.username,
         fingerprint:guest.fingerprint,lane:route.tag+" "+route.lane,
-        executable:FIXED_IMAGE_EXECUTABLE.name,
-        registryEntryId:FIXED_IMAGE_EXECUTABLE.registryEntryId,
-        prompt:String(job.package.intent.prompt), // operator-visible by decision
+        executable:exec.name,
+        registryEntryId:exec.registryEntryId,
+        title:route.lane==="song"?String((job.package||{}).title||"").slice(0,200)||null:null,
+        durationSeconds:route.lane==="song"?songDurationSeconds(job.package):null,
+        lyrics:route.lane==="song"?String((job.package||{}).lyrics||""):null,
+        styleInput:route.lane==="song"?String((job.package||{}).styleInput||""):null,
+        prompt:route.lane==="song"
+          ?String((job.package||{}).lyrics||(job.package||{}).styleInput||"")
+          :String(((job.package||{}).intent||{}).prompt||""), // operator-visible by decision
         submittedAt,finishedAt:null,durationMs:null,outcome:"accepted",
         sourceIp:(ipInfo&&ipInfo.ip)||null,
         ipReboundFrom:(ipInfo&&ipInfo.event&&ipInfo.event.type==="ip-rebound")
@@ -615,9 +671,7 @@ function createServer(store,ownerToken,storePath,opts){
       if(!bind.ok)return send(403,{error:bind.error,message:bind.message});
       const ipInfo={ip,event:bind.event||null};
       if(tooLarge)return send(413,{error:"guest-request-too-large"});
-      // Slice 1 guest surface: image lane only, fixed executable only.
-      if(route.lane!=="image")return send(403,{error:"guest-lane-not-open",
-        message:"Guest generation is open on the image lane only for now."});
+      // F1: image + song lanes open, fixed executable only per lane.
       if(req.method==="GET"&&downPath==="/v1/health"){
         const r=await downstream(route,"GET","/v1/health",null,guest);
         const up=!!(r&&r.status<300);
@@ -626,11 +680,13 @@ function createServer(store,ownerToken,storePath,opts){
           if(h.adapter)adapter={adapterId:h.adapter.adapterId||null,
             mock:h.adapter.mock===true};}catch(e){}}
         // Shape Gallery's health handler reads, without courier internals.
-        return send(up?200:502,{ok:up,lane:"🖼 image",
-          executable:FIXED_IMAGE_EXECUTABLE.name,adapter,
-          registryEntry:{id:FIXED_IMAGE_EXECUTABLE.registryEntryId,
-            displayName:FIXED_IMAGE_EXECUTABLE.name},
-          workflow:{id:"gallery-krea-v1",version:1}});
+        const exec=route.lane==="song"?FIXED_SONG_EXECUTABLE:FIXED_IMAGE_EXECUTABLE;
+        return send(up?200:502,{ok:up,lane:route.tag+" "+route.lane,
+          executable:exec.name,adapter,
+          registryEntry:{id:exec.registryEntryId,displayName:exec.name},
+          workflow:route.lane==="song"
+            ?{id:"ace-step1.5-xl-turbo-workflow-v1",version:1}
+            :{id:"gallery-krea-v1",version:1}});
       }
       if(req.method==="POST"&&downPath==="/v1/jobs"){
         // FIFO: submissions serialize in arrival order.
@@ -675,7 +731,7 @@ if(require.main===module){
       (trustForwardedIp?" (tunnel mode: forwarded IPs trusted)":"")));
 }
 module.exports={createGuest,regenerate,revoke,authenticate,publicRecord,hashSecret,
-  fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,GUEST_CAPS,guestJobRefusal,
+  fingerprint,createServer,ROUTES,FIXED_IMAGE_EXECUTABLE,FIXED_SONG_EXECUTABLE,songDurationSeconds,GUEST_CAPS,guestJobRefusal,
   syncGuestDefinitions,syncPullPayload,normalizeIpPolicy,normalizeIp,sourceIp,
-  checkIpBinding,normalizeBounds,checkBounds,quietHoursState,SIZE_PRESETS,
+  checkIpBinding,normalizeBounds,checkBounds,quietHoursState,SIZE_PRESETS,DURATION_PRESETS,
   normalizePauseMessage,normalizeManualPause,normalizeKillSwitch,guestPauseRefusal};

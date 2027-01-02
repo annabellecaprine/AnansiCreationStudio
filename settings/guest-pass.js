@@ -71,7 +71,10 @@
     if(o.bounds&&typeof o.bounds==="object"){
       var b=o.bounds,parts=[];
       if(Number(b.ratePerHour)>0)parts.push("up to "+Number(b.ratePerHour)+" jobs per hour");
-      if(b.sizePreset&&b.sizePreset!=="unlimited")
+      if(o.lane==="song"){
+        if(b.durationPreset&&b.durationPreset!=="unlimited")
+          parts.push("songs up to "+b.durationPreset+" seconds");
+      }else if(b.sizePreset&&b.sizePreset!=="unlimited")
         parts.push(b.sizePreset+" image size");
       if(b.quietHours&&b.quietHours.enabled)
         parts.push("no generation during quiet hours "+

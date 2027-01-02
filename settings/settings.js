@@ -32,7 +32,7 @@
         ${status}
         ${g.manualPause&&g.manualPause.message?`<br><span class="muted">Guest sees: “${esc(g.manualPause.message)}”</span>`:''}
         <br><span class="muted">IP binding: ${esc(g.ipPolicy?.mode||'off')}${g.ipPolicy&&g.ipPolicy.mode!=='off'?' · quiet '+esc(g.ipPolicy.quietMinutes??60)+' min':''}${g.boundIp?' · bound '+esc(g.boundIp):''}${g.lastSeenAt?' · last seen '+esc(new Date(g.lastSeenAt).toLocaleString()):''}${g.paused?' · '+esc(g.paused.boundIp||'')+' → '+esc(g.paused.seenIp||''):''}</span>
-        <br><span class="muted">Bounds: ${g.bounds?esc((g.bounds.ratePerHour>0?g.bounds.ratePerHour+'/hour':'unlimited rate')+' · '+(g.bounds.sizePreset||'standard')+' size · queue '+(g.bounds.queueDepth??3)+(g.bounds.quietHours?.enabled?' · quiet '+g.bounds.quietHours.start+'–'+g.bounds.quietHours.end:'')):'unlimited (existing key)'}</span>
+        <br><span class="muted">Bounds: ${g.bounds?esc((g.bounds.ratePerHour>0?g.bounds.ratePerHour+'/hour':'unlimited rate')+' · '+(g.bounds.sizePreset||'standard')+' size · song ≤'+(g.bounds.durationPreset==='unlimited'?'∞':(g.bounds.durationPreset||'240')+'s')+' · queue '+(g.bounds.queueDepth??3)+(g.bounds.quietHours?.enabled?' · quiet '+g.bounds.quietHours.start+'–'+g.bounds.quietHours.end:'')):'unlimited (existing key)'}</span>
         <br>${(g.paused||g.manualPause)&&!g.revoked?`<button data-gk-reenable="${i}">▶ Re-enable (clear pauses, reset binding)</button> `:''}${!g.revoked&&!g.manualPause?`<button data-gk-pause="${i}">⏸ Pause</button> `:''}${!g.revoked&&g.manualPause?`<button data-gk-resume="${i}">▶ Resume</button> <button data-gk-pause-msg="${i}">✎ Edit pause message</button> `:''}<button data-gk-regen="${i}">Regenerate</button> <button data-gk-revoke="${i}">Revoke</button>`;
   }
   function updateGuestCard(i){
@@ -276,7 +276,7 @@ $env:ANANSI_TRANSPORT_SONG_TOKEN="&lt;Booth courier pairing token&gt;"
 node transport/courier.js</pre></div>
     <div class="card"><h3>🧪 Engine Profiles</h3><div id="epRoot"><p class="muted">Loading Engine Profiles…</p></div></div>
     <div class="card"><h3>🔑 Guest Keys</h3>
-      <p class="muted">Let someone borrow your computer's generation power for a limited time. Copy-once secrets, hash-only storage. Library Sharing: Coming Soon.</p>
+      <p class="muted">Let someone borrow your computer's generation power for a limited time. Copy-once secrets, hash-only storage. Composer/Both keys now generate songs on the fixed ACE lane too — existing keys work, no reissue needed. Library Sharing: Coming Soon.</p>
       <div id="gkKillSwitch"></div>
       <div id="gkAttention"></div>
       <p><label>Guest Label <input id="gkLabel" placeholder="Who is this for?" autocomplete="off"></label></p>
@@ -304,6 +304,12 @@ node transport/courier.js</pre></div>
           <option value="standard" selected>Standard ~1.2 MP</option>
           <option value="large">Large ~2 MP</option>
           <option value="unlimited">Unlimited</option></select></label></p>
+        <p><label>Max song duration <select id="gkDuration">
+          <option value="120">2 minutes</option>
+          <option value="240" selected>4 minutes</option>
+          <option value="360">6 minutes</option>
+          <option value="unlimited">Unlimited</option></select></label>
+        <label>Lyrics + style length <input id="gkSongChars" type="number" value="6000" min="0" style="width:80px"> characters</label></p>
         <p><label>Prompt length <input id="gkPromptChars" type="number" value="4000" min="0" style="width:80px"> characters</label>
         <label>Queue depth <input id="gkQueue" type="number" value="3" min="1" style="width:60px"> waiting jobs</label></p>
         <p><label><input type="checkbox" id="gkQuietOn"> Quiet hours</label>
@@ -509,6 +515,8 @@ node transport/courier.js</pre></div>
         bounds:{ratePerHour:Math.max(0,Number($('gkRate').value)||0),
           sizePreset:$('gkSize').value,
           promptChars:Math.max(0,Number($('gkPromptChars').value)||0),
+          songChars:Math.max(0,Number($('gkSongChars').value)||0),
+          durationPreset:$('gkDuration').value,
           queueDepth:Math.max(1,Number($('gkQueue').value)||3),
           quietHours:{enabled:$('gkQuietOn').checked,
             start:$('gkQuietStart').value||'23:00',end:$('gkQuietEnd').value||'07:00'}},

@@ -571,3 +571,89 @@ console.log("transport guest-key tests ok");
   try{fs.unlinkSync(storePath);}catch(e){}
   console.log("transport visibility + kill switch slice D tests ok");
 })().catch(e=>{console.error(e);process.exit(1);});
+
+/* F1 Transport song lane: fixed ACE, song bounds, receipts, health.
+   Bounds are guest-only; owner/master path unbounded. */
+(async()=>{
+  const http=require("http");
+  const seen=[];
+  const downstream=http.createServer((req,res)=>{
+    const cs=[];req.on("data",c=>cs.push(c));req.on("end",()=>{
+      seen.push({method:req.method,url:req.url,auth:req.headers.authorization});
+      const json=(c,o)=>{res.writeHead(c,{"content-type":"application/json"});res.end(JSON.stringify(o));};
+      if(req.headers.authorization!=="Bearer "+"booth-owner")return json(401,{error:"unauthorized"});
+      if(req.url==="/v1/health")return json(200,{ok:true,adapter:{adapterId:"comfy",mock:false}});
+      if(req.method==="POST"&&req.url==="/v1/jobs"){
+        const job=JSON.parse(Buffer.concat(cs).toString()||"{}");
+        return json(202,{jobId:job.jobId,state:"running"});}
+      return json(200,{jobId:"x",state:"succeeded"});
+    });});
+  await new Promise(r=>downstream.listen(0,"127.0.0.1",r));
+  const dport=downstream.address().port;
+  const store={};
+  const singer=t.createGuest(store,{username:"singer",scopes:["song.generate"],
+    allowance:{jobs:5},bounds:{ratePerHour:20,sizePreset:"standard",
+      promptChars:4000,songChars:100,durationPreset:"240",queueDepth:3,
+      quietHours:{enabled:false,start:"23:00",end:"07:00"}}});
+  const server=t.createServer(store,"master",null,{
+    routes:{"/song/":{port:dport,scope:"song.generate",lane:"song",tag:"🎵"}},
+    ownerTokens:{song:"booth-owner"}});
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  const base="http://127.0.0.1:"+server.address().port;
+  const call=async(method,path,secret,body)=>{
+    const r=await fetch(base+path,{method,headers:{authorization:"Bearer "+secret,
+      "content-type":"application/json"},body:body?JSON.stringify(body):undefined});
+    return {status:r.status,body:await r.json().catch(()=>({}))};};
+  const songJob=(id,over)=>Object.assign({contractVersion:"0.1",jobId:id,
+    capability:"song.generate",
+    selection:{registryEntryId:t.FIXED_SONG_EXECUTABLE.registryEntryId},
+    privacy:{classification:"local-only"},
+    terms:{version:"guest-terms-v1",hash:"a".repeat(64)},
+    package:{title:"Wombat Waltz",styleInput:"bright folk",lyrics:"[Verse] wombat",
+      parameters:{durationSeconds:{value:180}}}},over||{});
+  // Health parity + unauthenticated refusal.
+  let r=await call("GET","/song/v1/health",singer.secret);
+  assert.equal(r.status,200,"guest song health ok");
+  assert.equal(r.body.registryEntry.id,"ace-step-1.5-comfyui");
+  r=await call("GET","/song/v1/health","bogus");
+  assert.equal(r.status,401,"unauthenticated song health refused");
+  // Accept matrix: fixed ACE job, auth swap, receipt.
+  r=await call("POST","/song/v1/jobs",singer.secret,songJob("song-1"));
+  assert.equal(r.status,202,"guest fixed ACE job accepted");
+  assert.equal(seen.at(-1).auth,"Bearer "+"booth-owner","owner Booth token swapped");
+  const receipt=store.receipts.find(x=>x.jobId==="song-1");
+  assert.equal(receipt.lane,"🎵 song");assert.equal(receipt.title,"Wombat Waltz");
+  assert.equal(receipt.durationSeconds,180);
+  assert.ok(receipt.lyrics.includes("wombat"),"lyrics body operator-visible");
+  assert.equal(receipt.termsHash,"a".repeat(64));
+  assert.ok(receipt.sourceIp,"source IP on song receipt");
+  assert.equal(store.guests[0].usage.jobs,1);
+  // Refuse matrix: wrong executable, image capability, graph.
+  const wrong=songJob("song-x");wrong.selection.registryEntryId="other";
+  r=await call("POST","/song/v1/jobs",singer.secret,wrong);
+  assert.equal(r.status,403,"non-fixed ACE executable refused");
+  const img=songJob("song-y");img.capability="image.generate";
+  r=await call("POST","/song/v1/jobs",singer.secret,img);
+  assert.equal(r.status,403,"image capability on song lane refused");
+  const evil=songJob("song-z");evil.package.graph={1:{}};
+  r=await call("POST","/song/v1/jobs",singer.secret,evil);
+  assert.equal(r.status,403,"guest graph refused on song lane");
+  // Bounds fire: duration + lyrics, no allowance consumed, audit lines.
+  const long=songJob("song-long");long.package.parameters.durationSeconds.value=300;
+  r=await call("POST","/song/v1/jobs",singer.secret,long);
+  assert.equal(r.status,429,"duration ceiling fires");
+  assert.equal(r.body.error,"guest-song-too-long");
+  const wordy=songJob("song-wordy");wordy.package.lyrics="x".repeat(200);
+  r=await call("POST","/song/v1/jobs",singer.secret,wordy);
+  assert.equal(r.status,429,"lyrics ceiling fires");
+  assert.equal(store.guests[0].usage.jobs,1,"bound refusals consume no allowance");
+  assert.ok(store.receipts.some(x=>x.audit==="bound-refusal"&&x.bound==="song-duration"));
+  assert.ok(store.receipts.some(x=>x.audit==="bound-refusal"&&x.bound==="lyrics-length"));
+  // Owner/master unbounded: 600s, huge lyrics, no guest bounds/refusal.
+  const hog=songJob("owner-1");hog.package.parameters.durationSeconds.value=600;
+  hog.package.lyrics="y".repeat(5000);
+  r=await call("POST","/song/v1/jobs","master",hog);
+  assert.equal(r.status,202,"owner unbounded on song lane");
+  server.close();downstream.close();
+  console.log("transport F1 song lane tests ok");
+})().catch(e=>{console.error(e);process.exit(1);});
