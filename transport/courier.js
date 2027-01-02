@@ -58,6 +58,15 @@ const FIXED_IMAGE_EXECUTABLE={registryEntryId:"krea2-turbo-local-comfyui-gallery
 const GUEST_CAPS={maxBodyBytes:256*1024,maxPromptChars:4000,maxDimension:1536,
   maxMegapixels:2,submissionsPerMinute:6,concurrency:1,retentionMs:24*3600*1000};
 const TERMINAL=new Set(["succeeded","failed","cancelled"]);
+/* Browser access (Bradley rehearsal, Jan 1 2027): Gallery sends
+   X-Anansi-Contract + Authorization, so preflight must allow both, and a
+   public HTTPS origin reaching a LAN Transport needs the Private Network
+   Access opt-in. PowerShell ignores CORS, which masked this. */
+const CORS_HEADERS={"access-control-allow-origin":"*",
+  "access-control-allow-headers":"Authorization, Content-Type, X-Anansi-Contract",
+  "access-control-allow-methods":"GET, POST, OPTIONS",
+  "access-control-allow-private-network":"true",
+  "access-control-max-age":"600"};
 function containsGraphKey(v,depth){
   if(!v||typeof v!=="object"||depth>8)return false;
   for(const[k,val]of Object.entries(v)){
@@ -117,9 +126,9 @@ function createServer(store,ownerToken,storePath,opts){
       up.end(body&&body.length?body:undefined);
     });
   }
-  const relay=(res,r)=>{res.writeHead(r.status,
-    {"content-type":r.headers["content-type"]||"application/json",
-     "access-control-allow-origin":"*"});res.end(r.body);};
+  const relay=(res,r)=>{res.writeHead(r.status,Object.assign(
+    {"content-type":r.headers["content-type"]||"application/json"},CORS_HEADERS));
+    res.end(r.body);};
   function noteJobState(jobId,state){
     const j=store.guestJobs[jobId];if(!j||!state)return;
     j.state=state;
@@ -185,11 +194,10 @@ function createServer(store,ownerToken,storePath,opts){
     return relay(res,r);
   }
   return http.createServer((req,res)=>{
-    const send=(c,o)=>{res.writeHead(c,{"content-type":"application/json",
-      "access-control-allow-origin":"*",
-      "access-control-allow-headers":"Authorization, Content-Type",
-      "access-control-allow-methods":"GET, POST, OPTIONS"});res.end(JSON.stringify(o));};
-    if(req.method==="OPTIONS")return send(204,{});
+    const send=(c,o)=>{res.writeHead(c,Object.assign(
+      {"content-type":"application/json"},CORS_HEADERS));
+      res.end(JSON.stringify(o));};
+    if(req.method==="OPTIONS"){res.writeHead(204,CORS_HEADERS);return res.end();}
     const url=new URL(req.url,"http://127.0.0.1");
     if(url.pathname==="/v1/health")
       return send(200,{ok:true,service:"anansi-transport",routes:Object.keys(routes)});
@@ -217,8 +225,17 @@ function createServer(store,ownerToken,storePath,opts){
         message:"Guest generation is open on the image lane only for now."});
       if(req.method==="GET"&&downPath==="/v1/health"){
         const r=await downstream(route,"GET","/v1/health",null,guest);
-        return send(r&&r.status<300?200:502,
-          {ok:!!(r&&r.status<300),lane:"🖼 image",executable:FIXED_IMAGE_EXECUTABLE.name});
+        const up=!!(r&&r.status<300);
+        let adapter=null;
+        if(up){try{const h=JSON.parse(r.body.toString("utf8"));
+          if(h.adapter)adapter={adapterId:h.adapter.adapterId||null,
+            mock:h.adapter.mock===true};}catch(e){}}
+        // Shape Gallery's health handler reads, without courier internals.
+        return send(up?200:502,{ok:up,lane:"🖼 image",
+          executable:FIXED_IMAGE_EXECUTABLE.name,adapter,
+          registryEntry:{id:FIXED_IMAGE_EXECUTABLE.registryEntryId,
+            displayName:FIXED_IMAGE_EXECUTABLE.name},
+          workflow:{id:"gallery-krea-v1",version:1}});
       }
       if(req.method==="POST"&&downPath==="/v1/jobs"){
         // FIFO: submissions serialize in arrival order.

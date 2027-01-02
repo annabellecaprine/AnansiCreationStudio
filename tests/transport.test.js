@@ -84,9 +84,28 @@ console.log("transport guest-key tests ok");
   r=await call("POST","/image/v1/profile-tests",frank.secret,{graph:{}});
   assert.equal(r.status,403,"profile tests owner-only");
   assert.ok(!seen.some(s=>s.url.includes("profile-tests")),"blocked route never proxied");
-  // Health minimal, no internals.
+  // Health minimal, no internals, but Gallery-readable shape.
   r=await call("GET","/image/v1/health",frank.secret);
   assert.equal(r.status,200);assert.ok(!JSON.stringify(r.body).includes("secret-detail"));
+  assert.equal(r.body.registryEntry.displayName,t.FIXED_IMAGE_EXECUTABLE.name);
+  assert.equal(r.body.workflow.id,"gallery-krea-v1");
+  // Browser preflight: Gallery sends X-Anansi-Contract + Authorization from
+  // a public HTTPS origin to LAN Transport (PNA). Regression canary for
+  // Bradley's Failed-to-fetch rehearsal; PowerShell masked it (no CORS).
+  const pre=await fetch(base+"/image/v1/jobs",{method:"OPTIONS",headers:{
+    origin:"https://annabellecaprine.github.io",
+    "access-control-request-method":"POST",
+    "access-control-request-headers":"authorization, content-type, x-anansi-contract",
+    "access-control-request-private-network":"true"}});
+  assert.equal(pre.status,204,"preflight succeeds without auth");
+  assert.equal(await pre.text(),"","204 carries no body");
+  assert.match(pre.headers.get("access-control-allow-headers")||"",/X-Anansi-Contract/i);
+  assert.equal(pre.headers.get("access-control-allow-private-network"),"true");
+  assert.equal(pre.headers.get("access-control-allow-origin"),"*");
+  const healthRes=await fetch(base+"/image/v1/health",{headers:{
+    authorization:"Bearer "+frank.secret,"x-anansi-contract":"0.1"}});
+  assert.equal(healthRes.headers.get("access-control-allow-private-network"),"true",
+    "actual responses carry PNA opt-in too");
   // Cancel own job: no refund (Bradley decision), then next job accepted.
   r=await call("POST","/image/v1/jobs/job-1/cancel",frank.secret,{});
   assert.equal(r.status,200);assert.equal(gstore.guests[0].usage.jobs,1,"no cancel refund");
